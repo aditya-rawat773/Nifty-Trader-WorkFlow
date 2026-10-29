@@ -183,7 +183,7 @@ def replay_day(cfg, day, start, words, draw=True):
     tv_ok, tvw = tv_state()
     log("preflight: %s; %s" % (tok, tvw))
     t0 = datetime.datetime.combine(day, start)
-    d = L.load(t0, False)
+    d = L.load(t0, False, hist)
     o, _ = L.read(d, cfg)
     if t0.time() < N.OPEN:
         log("pre-open map: BSL %s | SSL %s" % (", ".join(L.zone_text(z)[0] for z in o["bsl"][:3]),
@@ -195,7 +195,7 @@ def replay_day(cfg, day, start, words, draw=True):
         now = b["t"] + STEP
         if now <= t0:
             continue
-        d = L.load(now, False)
+        d = L.load(now, False, hist)
         o, _ = L.read(d, cfg)
         for title, msg, ring in L.new_events(o, seen):
             log("%s %s: %s" % ("RING" if ring else "    ", title, msg))

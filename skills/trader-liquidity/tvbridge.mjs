@@ -87,8 +87,12 @@ try {
     const chart = await C.getChartApi();
     const before = (await K.getVisibleRange()).visible_range;
     const auto = await C.evaluate(`${chart}.getPanes()[0].getMainSourcePriceScale().isAutoScale()`);
-    await K.setVisibleRange({ from: Number(req.from), to: Number(req.to) });
-    await new Promise((r) => setTimeout(r, 1500));
+    for (let i = 0; i < 4; i++) {                       // the chart can still be loading history: check, retry
+      await K.setVisibleRange({ from: Number(req.from), to: Number(req.to) });
+      await new Promise((r) => setTimeout(r, 1500));
+      const got = (await K.getVisibleRange()).visible_range;
+      if (Math.abs(got.from - Number(req.from)) <= 1800 && Math.abs(got.to - Number(req.to)) <= 1800) break;
+    }
     await C.evaluate(`${chart}.getPanes()[0].getMainSourcePriceScale().setAutoScale(true)`);
     await new Promise((r) => setTimeout(r, 1500));
     const url = await C.evaluate(`window.TradingViewApi.takeClientScreenshot().then(function(c){ return c.toDataURL('image/png'); })`,

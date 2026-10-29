@@ -48,6 +48,9 @@ The whole day (background job, alerts, taking a setup through exit, budget, risk
   - it checks the layout before every shape;
   - it removes only the shapes it drew itself (ids in `~/dayT/trader/tv-liquidity-drawings.json`);
   - it never changes indicators, symbol or timeframe.
+  - **Live cues**, redrawn every bar:
+    - **WATCH** (amber dashed box): a pool has been pierced and the sweep is not confirmed yet. Its label gives the exact trigger, e.g. "SHORT (PE) if a 5m candle closes below 23,150 by 09:45". It disappears when the sweep confirms or the break holds.
+    - **SETUP** (amber label + long/short box): a sweep just confirmed. The entry is the confirming candle's close; the box shows the stop and the 2R target. It stays for up to 3 candles while neither is hit, and says so when the time is outside the user's entry window. A filled paper trade replaces it with its own box.
 - `entry` is live only. It refuses without a live setup, or while a paper position is open. It writes `entry.json` (setup `sweep`, the contract at the live ask) and prints the exact `/trader-exit`, `/trader-budget`, `/trader-risk` and ticket commands.
 - **Sharing the chart:** send it with SendUserFile (render).
 

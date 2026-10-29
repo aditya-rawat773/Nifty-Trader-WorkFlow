@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Draw /trader-liquidity's read on the TradingView "Claude " layout. Standard library only.
 
-    spec(o, trades)  -> the shapes for a read (pools, today's sweeps and held breaks, paper trades)
+    spec(o, trades)  -> the shapes for a read: pools, today's sweeps and held breaks, paper trades, and the
+                        live cues: WATCH (a pool pierced: the close that would confirm, and by when) and
+                        SETUP (a sweep just confirmed: entry at that candle's close, stop, target)
     sync(o, trades)  -> draw them, replacing only the shapes this tool drew before
     remove()         -> remove the shapes this tool drew
     snapshot(day, path) -> a picture of one session, rendered by TradingView; the view is put back
@@ -100,6 +102,44 @@ def spec(o, trades=()):
                                                 "backgroundColor": "rgba(149,152,161,0.25)", "textColor": col,
                                                 "fontSize": 10, "horzLabelsAlign": "left",
                                                 "vertLabelsAlign": "bottom" if e["side"] == "BSL" else "top"}})
+    amber = "#ff9800"
+    last = (o.get("window") or [None, "14:30"])[1]             # a sweep must confirm by then to be a setup
+    for p in o.get("pending") or []:                         # a pool pierced, the close back not in yet
+        if p["since"] >= last:
+            continue                                         # pierced too late: no setup can come of it
+        up = p["side"] == "BSL"
+        by = min((datetime.datetime.combine(datetime.date.fromisoformat(day), N.parse_hhmm(p["deadline"]))
+                  + datetime.timedelta(minutes=5)).strftime("%H:%M"), last)
+        lvl, ext = p["confirm_level"], p["extreme"]
+        text = "WATCH: %s if a 5m candle closes %s %s by %s" % ("SHORT (PE)" if up else "LONG (CE)", p["confirm_close"],
+                                                               "{:,.0f}".format(lvl), by)
+        out.append({"shape": "rectangle", "point": {"time": ts(day, p["since"]), "price": max(lvl, ext)},
+                    "point2": {"time": ts(day, by), "price": min(lvl, ext)}, "text": text,
+                    "overrides": {"color": amber, "linewidth": 2, "linestyle": 2, "fillBackground": True,
+                                  "backgroundColor": "rgba(255,152,0,0.10)", "textColor": amber, "fontSize": 12,
+                                  "bold": True, "horzLabelsAlign": "left", "vertLabelsAlign": "top" if up else "bottom"}})
+    n = o.get("now")
+    if n:                                                     # a confirmed setup: where to enter, right now
+        st = n["setup"]
+        e_t = stamp_ts(n["bar"]) + 300                        # the confirming candle's close
+        taken = any(abs(stamp_ts(t["entry_time"]) - e_t) <= 900 and (t["side"] == "PE") == (st["dir"] == "short")
+                    for t in trades if t.get("entry_time"))
+        if not taken:
+            short = st["dir"] == "short"
+            out.append({"shape": "short_position" if short else "long_position",
+                        "point": {"time": e_t, "price": st["entry"]}, "point2": {"time": e_t + 1800, "price": st["entry"]},
+                        "overrides": {"profitLevel": round(abs(st["target"] - st["entry"]) / TICK),
+                                      "stopLevel": round(abs(st["entry"] - st["stop"]) / TICK), "showPriceLabels": False}})
+            at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
+            text = "SETUP %s %s: enter at the %s candle's close %s (%s:00), stop %s, target %s" % (
+                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", n["sweep_at"], "{:,.0f}".format(st["entry"]),
+                at, "{:,.0f}".format(st["stop"]), "{:,.0f}".format(st["target"]))
+            w = o.get("window")
+            if w and not w[0] <= at <= w[1]:
+                text += " (outside your %s-%s window: risk blocks it)" % (w[0], w[1])
+            out.append({"shape": "text", "point": {"time": e_t, "price": st["stop"]}, "text": text,
+                        "overrides": {"color": amber, "fontsize": 12, "bold": True, "fillBackground": True,
+                                      "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": amber}})
     for t in trades:
         if t.get("spot_entry") is None or t.get("spot_stop") is None or t.get("spot_target") is None:
             continue

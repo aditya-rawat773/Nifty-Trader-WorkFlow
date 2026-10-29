@@ -943,6 +943,30 @@ class Liquidity(unittest.TestCase):
         pos = [s for s in liq.TV.spec(o, [trade]) if s["shape"] == "short_position"]
         self.assertEqual(pos[0]["overrides"]["stopLevel"], round((23190.61 - 23106.55) / 0.05))
 
+    def test_watch_then_setup_cues(self):
+        """19 Oct: the 09:15 candle closes above PDH 23,150 (WATCH), the 09:20 candle closes back below (SETUP)."""
+        o, _ = self.read_1019("09:21")
+        texts = [s.get("text", "") for s in liq.TV.spec(o)]
+        self.assertIn("WATCH: SHORT (PE) if a 5m candle closes below 23,150 by 09:45", texts)
+        late = dict(o, pending=[dict(o["pending"][0], since="14:30", deadline="14:55")])
+        self.assertFalse(any(s.get("text", "").startswith("WATCH") for s in liq.TV.spec(late)))   # past the cutoff
+        capped = dict(o, pending=[dict(o["pending"][0], since="14:10", deadline="14:35")])
+        self.assertTrue(any(s.get("text", "").endswith("by 14:30") for s in liq.TV.spec(capped)))
+        o, _ = self.read_1019("09:27")
+        sp = liq.TV.spec(o)
+        setup = [s for s in sp if s["shape"] == "short_position"]
+        self.assertEqual(len(setup), 1)
+        self.assertEqual(setup[0]["point"]["price"], 23106.55)
+        self.assertEqual(setup[0]["overrides"]["stopLevel"], round((23190.61 - 23106.55) / 0.05))
+        label = next(s["text"] for s in sp if s.get("text", "").startswith("SETUP SHORT"))
+        self.assertIn("enter at the 09:20 candle's close 23,107 (09:25:00), stop 23,191, target 22,938", label)
+        self.assertIn("outside your 09:30-14:30 window", label)
+        trade = {"side": "PE", "name": "NIFTY 20 OCT 23100 PE", "lots": 1, "entry_time": "2026-10-19 09:26:00",
+                 "spot_entry": 23106.55, "spot_stop": 23190.61, "spot_target": 22938.42, "setup": "sweep"}
+        with_trade = liq.TV.spec(o, [trade])
+        self.assertFalse(any(s.get("text", "").startswith("SETUP") for s in with_trade))   # the filled trade replaces it
+        self.assertEqual(sum(1 for s in with_trade if s["shape"] == "short_position"), 1)
+
     def test_sync_redraws_only_its_own_shapes(self):
         o, _ = self.read_1019()
         chart = FakeChart(user=["USER1"])

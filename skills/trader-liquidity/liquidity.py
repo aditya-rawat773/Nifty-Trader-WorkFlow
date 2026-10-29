@@ -57,18 +57,19 @@ def cached_history():
     return {d: v for d, v in sorted(by.items()) if len(v) >= 60}
 
 
-def load(now, live):
-    """Prior sessions, today's completed bars, and a Dhan client (None when offline)."""
+def load(now, live, hist=None):
+    """Prior sessions, today's completed bars, and a Dhan client (None when offline).
+    hist: the history already in hand (a replay passes it to skip re-reading the cache every bar)."""
     day = now.date()
     dh, offline = None, None
     try:
         dh = N.Dhan()
-        hist = N.history_5m(dh)
+        hist = hist if hist is not None else N.history_5m(dh)
     except N.NiftyError as e:
         if live:
             raise
         offline = str(e)
-        hist = cached_history()
+        hist = hist if hist is not None else cached_history()
     allb = []
     if day in hist:                                   # a cached session: replay it without Dhan
         allb = hist[day]
@@ -155,7 +156,7 @@ def read(d, cfg):
     if live_setups:
         e = live_setups[-1]
         st = e["setup"]
-        now = {"sweep_at": e["at"], "side": e["side"], "setup": st, "price": round(close, 2)}
+        now = {"sweep_at": e["at"], "bar": e["bar"], "side": e["side"], "setup": st, "price": round(close, 2)}
         if d["live"] and d["dh"]:
             try:
                 c = contract(d["dh"], cfg, day, st["option"], close)
@@ -596,7 +597,7 @@ def main(argv=None):
     N.write_json("liquidity.json", o)
     if a.cmd == "draw":
         try:
-            r = TV.sync(o, trades_today(cfg, o["session"]), force=True)
+            r = TV.sync(o, trades_today(cfg, o["session"], bool(a.now)), force=True)
         except N.NiftyError as e:
             print("error: %s" % e, file=sys.stderr)
             return 1

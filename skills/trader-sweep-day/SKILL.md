@@ -30,7 +30,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 | --- | --- | --- |
 | 09:00 | 0. preflight: Dhan token, TradingView on the Claude layout | background job |
 | 09:00 | 1. pre-open liquidity map drawn on TradingView | background job |
-| 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, ring on tradeable sweeps and held breaks of strong pools | background job |
+| 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, ring on tradeable sweeps and held breaks of strong pools. On the chart: an amber **WATCH** box while a pool is pierced (the close that would confirm, and by when), then a **SETUP** box when it confirms (enter at that candle's close; stop and 2R target drawn) | background job |
 | on a ring | 3. take the setup: entry → exit → budget → risk → ticket | Claude, this workflow |
 | on the user's yes | 4. paper fill, then manage to stop / target / 15:15 | Claude starts it; the job also settles exits each bar |
 | 15:30 | 5. end of day: summary file, session picture, one notification | background job |
