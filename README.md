@@ -1,0 +1,95 @@
+# NIFTY options trader skills (paper only)
+
+These skills are adapted from [Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill) for one job: **buying NIFTY 50 index options (CE / PE)** and **paper trading** them. Market data comes from the **Dhan v2 Data APIs**, not Yahoo.
+
+**No real orders, ever.** The shared Dhan client (`lib/niftyopt.py`) only calls these market-data endpoints:
+
+- `marketfeed/ltp|ohlc|quote`
+- `optionchain`, `optionchain/expirylist`
+- `charts/intraday|historical|rollingoption`
+
+Any other path, including orders, positions, funds and the kill switch, raises an error before a request is made. The one exception is `RenewToken`, which `niftyopt.py token --renew` uses to extend your token. Fills, positions and P&L live in local JSON files.
+
+## The workflow
+
+| step | skill | what it does | writes |
+| --- | --- | --- | --- |
+| any | `/trader-analysis` | full read now: 5m/15m structure (BOS/CHoCH), EMA, RSI, futures VWAP and OI, CPR, levels by confluence, FVGs, order blocks, liquidity, patterns, option chain, and validated breakout/reversal odds at the nearest levels; `--chart` | `analysis.json` |
+| any | `/trader-liquidity` | liquidity map: buy-side pools above (PDH, equal highs, swing highs, day high, round numbers) and sell-side below, today's sweeps (traded beyond, closed back) and held breaks, a sweep in progress, the trade a confirmed sweep offers; `scan`, `watch`, `--chart`. Its frozen backtest found no edge (`research/sweep-backtest.md`) | `liquidity.json` |
+| daily | `/trader-sweep-day` | the liquidity-sweep workflow: a background job (weekdays 09:00) draws the map on TradingView's Claude layout, redraws each bar and rings on tradeable sweeps; a setup goes entry → exit → budget → risk → your yes → paper broker; end-of-day summary and picture | `sweepday/<date>.md` |
+| 1 | `/trader-scanner` | spot, gap, levels, ATR, expiry, chain: ATM IV, straddle, PCR, max pain, OI walls | `context.json` |
+| 2 | `/trader-entry` | 15-min opening range on NIFTY 5-min bars; close above = buy CE, below = buy PE; picks expiry and strike, prices at the ask | `entry.json` |
+| 3 | `/trader-exit` | premium stop (30%), spot stop (range mid), target (2R), flat by 15:15 | `plan.json` |
+| 4 | `/trader-timemachine` | same rule on ~60 past sessions with real expired-option prices; Monte Carlo of the next 20 trades | `odds.json` |
+| 5 | `/trader-budget` | whole lots inside max loss, daily room, outlay, cash, max lots | `order.json` |
+| 6 | `/trader-risk` | PASS / BLOCK: scope, lots, loss, R:R, daily limit, IST window, spread, expiry, duplicates | `risk.json` |
+| 7 | `/trader-broker` | paper ticket, your yes, fill at the ask; manage stop/target/spot stop/flat-by; journal | `ledger.json` |
+| any | `/trader-alerts` | spot / premium / time alerts, quotes, market open/closed | `alerts.json` |
+
+**Your playbook (Setups A and B)** runs through the same skills.
+- `/trader-scanner` shows the day's PDH / PDL (prior candle body) and whether the range is wide enough to trade (40+ points).
+- `entry.py watch --setup pdh` finds Setup A (two-candle breakout) or Setup B (trap).
+- `/trader-exit` puts the stop on NIFTY (at least 40 points), sets a 1.5R resting target, moves the stop to breakeven at the halfway mark, and exits at 14:00.
+- `/trader-budget` trades 1 lot.
+- `/trader-risk` enforces the 13:00 cutoff (12:00 on expiry day) and the win-gate: trade 1 loses, done; trade 1 wins, one more.
+- The paper broker manages the NIFTY stop and the breakeven move.
+
+The rule code is shared with `research/backtest.py`. As of 23 Oct 2026 the backtest shows no out-of-sample edge for these setups (see `research/RESULTS.md`), so paper-trade them to measure them.
+
+All files go to `~/dayT/trader/` (override with `$NIFTY_TRADER_HOME`). Replays (`--now "2026-10-22 11:00"`) use a separate `ledger-replay.json`.
+
+## Setup
+
+```bash
+bash install.sh
+```
+
+Credentials are read from `$DHAN_CLIENT_ID` / `$DHAN_ACCESS_TOKEN`, or from `~/.dhan/credentials.json` (chmod 600). Dhan web tokens last 24 hours.
+
+To check when your token expires:
+
+```bash
+python3 ~/.claude/skills/trader-scanner/niftyopt.py token
+```
+
+To extend a token that is still active:
+
+```bash
+python3 ~/.claude/skills/trader-scanner/niftyopt.py token --renew
+```
+
+To paste a new token (hidden input):
+
+```bash
+python3 ~/.claude/skills/trader-scanner/niftyopt.py token --set
+```
+
+To see or change your rules:
+
+```bash
+python3 ~/.claude/skills/trader-budget/size.py rules max_loss_per_trade=3000 strike=ITM1
+```
+
+## The analysis skill's odds
+
+`/trader-analysis` gives historical-analog odds at the nearest levels. They were pre-registered in `research/ANALOGS.md` and checked walk-forward with `research/analogs_validate.py`. The library came from Jul 2024 – Feb 2026, scored on 4,905 tests from Mar – Oct 2026. The analog odds beat plain base rates by +2.3% Brier skill (day-block bootstrap 95% CI +0.9% to +3.7%). That edge is real but small.
+
+## The liquidity-sweep test
+
+`/trader-liquidity` turns the "LIQUIDITY SWEEP" notes into mechanical rules (`skills/trader-liquidity/sweep.py`). It finds 29 of the notes' 42 dated examples at their entry candle (`research/sweep-recall.md`). The rule was frozen in `research/SWEEP-PLAN.md` before any profit numbers were run. On spot, one trade at a time, after costs, it lost 0.097R a trade out of sample (Mar 2024 – Aug 2025, t −2.2) and 0.159R in the notes' own period. So the skill maps liquidity and reports sweeps; it does not claim an edge.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The tests run offline. They replay a recorded Dhan session (Oct 22 2026) through the whole chain, from entry to a paper stop-out. They also check that the client refuses order paths and that no skill script contains order code.
+
+## Notes
+
+- **Retired skills.** `trader-analyst` (SEC EDGAR) and `trader-pelosi` (US Congress trades) are US-only. `trader-news` needs Dhan's news API, which requires a PREMIUM plan. The installer moves all three into `~/.claude/trader-skill-backup-*`.
+- **Lot size** comes from Dhan's scrip master, checked weekly. It is 65 now.
+- **Expiries** always come from Dhan's expiry list. NIFTY weeklies expire on Tuesdays, or the previous trading day around holidays.
+- **NSE holidays for 2026** were checked against Dhan's daily bars. The 2027 list is provisional.
+- **Charges** are estimates and editable in `config.json`: ₹20 brokerage per order, STT 0.15% on sell premium, NSE 0.03503%, SEBI, 0.003% stamp duty on buys, and 18% GST.

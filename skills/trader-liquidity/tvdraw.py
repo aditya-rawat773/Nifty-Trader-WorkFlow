@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Draw /trader-liquidity's read on the TradingView "Claude " layout. Standard library only.
+
+    spec(o, trades)  -> the shapes for a read (pools, today's sweeps and held breaks, paper trades)
+    sync(o, trades)  -> draw them, replacing only the shapes this tool drew before
+    remove()         -> remove the shapes this tool drew
+    snapshot(day, path) -> a picture of one session, rendered by TradingView; the view is put back
+
+The work happens in tvbridge.mjs (one node process, one CDP session), which checks before every
+shape that the chart is still the Claude layout on NSE:NIFTY, and never removes a shape it did not
+draw. The ids it owns live in ~/dayT/trader/tv-liquidity-drawings.json. Drawing only: no indicator,
+symbol or timeframe is ever changed.
+"""
+
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+
+import niftyopt as N
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LAYOUT = os.environ.get("TV_LAYOUT_PATH", "/chart/eM287QmV/")      # the "Claude " layout (id 209698565)
+SYMBOL = "NSE:NIFTY"
+STATE = "tv-liquidity-drawings.json"
+TICK = 0.05
+RED, GREEN, GREY = "#f23645", "#089981", "#9598a1"
+FILL = {"BSL": "rgba(242,54,69,%s)", "SSL": "rgba(8,153,129,%s)"}
+STYLE = {"strong": (2, 0, "0.25"), "medium": (1, 0, "0.15"), "weak": (1, 2, "0.08")}   # width, line style, fill
+
+
+class TVError(N.NiftyError):
+    pass
+
+
+def ts(day, hhmm):
+    t = datetime.datetime.combine(datetime.date.fromisoformat(day), N.parse_hhmm(hhmm))
+    return int(t.replace(tzinfo=N.IST).timestamp())
+
+
+def stamp_ts(text):
+    return int(N.now_ist(text).replace(tzinfo=N.IST).timestamp())
+
+
+def _rng(lo, hi):
+    return "{:,.0f}".format(lo) if hi - lo < 1 else "{:,.0f}-{:,.0f}".format(lo, hi)
+
+
+def pick(zones):
+    """Up to 4 pools per side within 1 ATR: medium and strong, plus weak ones within 0.35 ATR."""
+    return [z for z in zones if abs(z["dist_atr"]) <= 1.0 and (z["tier"] != "weak" or abs(z["dist_atr"]) <= 0.35)][:4]
+
+
+def spec(o, trades=()):
+    """The shapes for a read `o` (liquidity.read) and today's paper trades/positions (sweep setups).
+    Pure: same input, same shapes."""
+    day = o["session"]
+    start = ts(o["prev"]["day"], "09:15")                     # pools start at the prior session's open
+    end = ts(day, "15:25")
+    out = []
+    for z in pick(o["bsl"]) + pick(o["ssl"]):
+        col = RED if z["side"] == "BSL" else GREEN
+        w, ls, alpha = STYLE[z["tier"]]
+        text = "%s %s  %s  (%s)" % (z["side"], _rng(z["lo"], z["hi"]), ", ".join(z["labels"][:3]), z["tier"])
+        valign = "bottom" if z["side"] == "BSL" else "top"   # TradingView: "bottom" puts text above the line
+        if z["hi"] - z["lo"] < 1:
+            out.append({"shape": "horizontal_ray", "point": {"time": start, "price": z["hi"]}, "text": text,
+                        "overrides": {"linecolor": col, "linewidth": w, "linestyle": ls, "textcolor": col, "fontsize": 11,
+                                      "horzLabelsAlign": "left", "vertLabelsAlign": valign, "showPrice": True}})
+        else:
+            out.append({"shape": "rectangle", "point": {"time": start, "price": z["hi"]},
+                        "point2": {"time": end, "price": z["lo"]}, "text": text,
+                        "overrides": {"color": col, "linewidth": w, "linestyle": ls, "fillBackground": True,
+                                      "backgroundColor": FILL[z["side"]] % alpha, "textColor": col, "fontSize": 11,
+                                      "horzLabelsAlign": "left", "vertLabelsAlign": valign, "extendRight": True}})
+    for e in o["events"]:
+        if e["kind"] not in ("sweep", "accepted"):
+            continue
+        z = e["zone"]
+        lo, hi = z["lo"], z["hi"]
+        if hi - lo < 1:
+            lo, hi = lo - 1.5, hi + 1.5
+        t0 = ts(day, e["pierced_at"]) - 1800
+        t1 = ts(day, e["at"]) + 300
+        if e["kind"] == "sweep":
+            st = e["setup"]
+            res = st["none"] if "none" in st else {"target": "target", "stop": "stopped", "time": "flat 15:15",
+                                                   "open": "open"}[st["result"]["why"]]
+            text = "%s swept %s (%s) -> %s %s" % (e["side"], e["at"], ", ".join(z["labels"][:2]),
+                                                  st.get("dir", "-"), res)
+            col = RED if e["side"] == "BSL" else GREEN
+        else:
+            text = "%s taken %s, break held" % (e["side"], e["at"])
+            col = GREY
+        out.append({"shape": "rectangle", "point": {"time": t0, "price": hi}, "point2": {"time": t1, "price": lo},
+                    "text": text, "overrides": {"color": col, "linewidth": 1, "fillBackground": True,
+                                                "backgroundColor": "rgba(149,152,161,0.25)", "textColor": col,
+                                                "fontSize": 10, "horzLabelsAlign": "left",
+                                                "vertLabelsAlign": "bottom" if e["side"] == "BSL" else "top"}})
+    for t in trades:
+        if t.get("spot_entry") is None or t.get("spot_stop") is None or t.get("spot_target") is None:
+            continue
+        e_t = stamp_ts(t["entry_time"])
+        x_t = max(stamp_ts(t["exit_time"]) if t.get("exit_time") else ts(day, "15:15"), e_t + 600)
+        long_ = t["side"] == "CE"
+        out.append({"shape": "long_position" if long_ else "short_position",
+                    "point": {"time": e_t, "price": t["spot_entry"]}, "point2": {"time": x_t, "price": t["spot_entry"]},
+                    "overrides": {"profitLevel": round(abs(t["spot_target"] - t["spot_entry"]) / TICK),
+                                  "stopLevel": round(abs(t["spot_entry"] - t["spot_stop"]) / TICK),
+                                  "showPriceLabels": False}})
+        pnl = t.get("pnl")
+        label = "%s %s x%d  %s" % ("LONG" if long_ else "SHORT", t["name"], t["lots"],
+                                   "open" if pnl is None else "%s (%s)" % (t.get("reason", ""), N.money(pnl)))
+        col = GREY if pnl is None else GREEN if pnl > 0 else RED
+        out.append({"shape": "text", "point": {"time": e_t, "price": t["spot_target"]}, "text": label,
+                    "overrides": {"color": col, "fontsize": 12, "bold": True, "fillBackground": True,
+                                  "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}})
+    return out
+
+
+def digest(shapes):
+    return hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _node():
+    return os.environ.get("NODE") or shutil.which("node") or "/opt/homebrew/bin/node"
+
+
+def bridge(req, timeout=180):
+    """Run tvbridge.mjs with `req`; returns the list of JSON events it printed."""
+    req = dict(req, layout=LAYOUT, symbol=SYMBOL)
+    try:
+        p = subprocess.run([_node(), os.path.join(HERE, "tvbridge.mjs")], input=json.dumps(req),
+                           capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise TVError("TradingView bridge did not run: %s" % e)
+    events = []
+    for line in p.stdout.splitlines():
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            pass
+    if not events:
+        raise TVError("TradingView bridge failed: %s" % (p.stderr.strip()[-300:] or "no output"))
+    return events
+
+
+class lock:
+    """One writer at a time for the chart and the id file (the background job and a manual draw)."""
+
+    def __enter__(self):
+        os.makedirs(N.path("."), exist_ok=True)
+        self.f = open(N.path(".tv-draw.lock"), "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *a):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def status():
+    """{'ok': bool, 'where': {...}} or raises TVError when TradingView is unreachable."""
+    ev = bridge({"action": "status"}, timeout=30)
+    e = ev[-1]
+    if "error" in e:
+        raise TVError("TradingView: %s" % e["error"])
+    return {"ok": e.get("status") == "ok", "where": e.get("where")}
+
+
+def _finish(events, shapes_hash):
+    st = N.read_json(STATE, {"ids": []}) or {"ids": []}
+    last = events[-1]
+    if "error" in last:
+        raise TVError("TradingView: %s" % last["error"])
+    if "stop" in last:
+        return {"drawn": False, "why": "%s (%s)" % (last["stop"], last.get("where")), "ids": len(st.get("ids", []))}
+    st["hash"] = shapes_hash if last.get("done") else None
+    N.write_json(STATE, st)
+    return {"drawn": True, "ids": len(st["ids"]), "created": sum(1 for x in events if "created" in x),
+            "removed": sum(1 for x in events if "removed" in x)}
+
+
+def sync(o, trades=(), force=False):
+    """Draw the read; skips when nothing changed. {'drawn', 'why' | 'ids', 'created', 'removed', 'skipped'}."""
+    shapes = spec(o, trades)
+    h = digest(shapes)
+    with lock():
+        st = N.read_json(STATE, {"ids": []}) or {"ids": []}
+        if not force and st.get("hash") == h and st.get("ids"):
+            return {"drawn": True, "skipped": True, "ids": len(st["ids"])}
+        ev = bridge({"action": "sync", "state": N.path(STATE), "remove": st.get("ids", []), "shapes": shapes})
+        return _finish(ev, h)
+
+
+def remove():
+    with lock():
+        st = N.read_json(STATE, {"ids": []}) or {"ids": []}
+        if not st.get("ids"):
+            return {"drawn": True, "ids": 0, "removed": 0, "created": 0}
+        ev = bridge({"action": "remove", "state": N.path(STATE), "remove": st["ids"]})
+        return _finish(ev, None)
+
+
+def snapshot(day, out):
+    """A picture of session `day` (date), rendered by TradingView; the visible range is restored after."""
+    with lock():
+        ev = bridge({"action": "snapshot", "out": out, "from": ts(day.isoformat(), "09:15"),
+                     "to": ts(day.isoformat(), "15:25")}, timeout=60)
+    last = ev[-1]
+    if "snapshot" not in last:
+        raise TVError("TradingView snapshot: %s" % (last.get("error") or last.get("stop")))
+    return out

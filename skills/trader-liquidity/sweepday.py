@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""The sweep day, run in the background by launchd at 09:00 IST on weekdays. Standard library only.
+
+    python3 sweepday.py run               # the day: preflight, pre-open map, watch to 15:30, end of day
+    python3 sweepday.py preflight         # check Dhan, TradingView and notifications once
+    python3 sweepday.py install-schedule  # a LaunchAgent: weekdays 09:00 (holidays exit at once)
+    python3 sweepday.py uninstall-schedule
+    python3 sweepday.py schedule-status
+
+What it does on its own: draws the liquidity map on the TradingView "Claude " layout, redraws it
+after every closed 5-minute bar (sweeps, held breaks, paper positions), notifies on tradeable
+sweeps, settles open PAPER positions at their stop, target or flat-by (it never opens one), and
+writes an end-of-day summary with a picture of the session. Taking a trade stays in Claude,
+after your yes (/trader-sweep-day). Never a real order.
+"""
+
+import argparse
+import datetime
+import fcntl
+import os
+import plistlib
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "trader-analysis"), os.path.join(HERE, "..", "..", "lib")]
+import niftyopt as N  # noqa: E402
+import liquidity as L  # noqa: E402
+import tvdraw as TV  # noqa: E402
+
+LABEL = "com.dayt.trader-sweepday"
+PLIST = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % LABEL)
+PYTHON = "/opt/homebrew/bin/python3"
+STEP = datetime.timedelta(minutes=5)
+
+
+def log(msg):
+    print("%s  %s" % (N.now_ist().strftime("%Y-%m-%d %H:%M:%S"), msg), flush=True)
+
+
+class Once:
+    """Notify about a problem once until it clears (a day-long job must not ring every minute)."""
+
+    def __init__(self, cfg):
+        self.cfg, self.active = cfg, set()
+
+    def bad(self, key, title, msg):
+        log("%s: %s" % (title, msg))
+        if key not in self.active:
+            self.active.add(key)
+            N.notify(title, msg, self.cfg)
+
+    def good(self, key, msg=None):
+        if key in self.active:
+            self.active.discard(key)
+            if msg:
+                log(msg)
+
+
+def token_state():
+    """(ok, text): the Dhan token, without a network call."""
+    try:
+        _, tok = N.credentials()
+    except N.NiftyError as e:
+        return False, str(e)
+    exp = N.token_expiry(tok)
+    if exp is None:
+        return True, "token expiry unknown"
+    now = N.now_ist()
+    if exp <= now:
+        return False, "the Dhan token expired at %s. Set a new one: python3 %s token --set" % (
+            N.stamp(exp), os.path.join(HERE, "niftyopt.py"))
+    left = exp - now
+    close = datetime.datetime.combine(now.date(), N.CLOSE)
+    if exp < close:
+        return True, "the Dhan token expires at %s, before the close (%s left)" % (exp.strftime("%H:%M"), str(left)[:5])
+    return True, "the Dhan token is valid until %s" % N.stamp(exp)
+
+
+def tv_state():
+    try:
+        s = TV.status()
+    except N.NiftyError as e:
+        return False, "TradingView is not reachable (%s). Open TradingView Desktop with remote debugging on port 9222" % e
+    if not s["ok"]:
+        w = s["where"] or {}
+        return False, "TradingView shows %s %s, not the Claude layout on NSE:NIFTY: not drawing until it does" % (
+            w.get("path"), w.get("symbol"))
+    return True, "TradingView is on the Claude layout, NSE:NIFTY"
+
+
+def settle_paper(cfg):
+    """Run the paper broker's manage once when a paper position is open (exits only, never entries)."""
+    led = N.load_ledger(cfg)
+    if not led["positions"]:
+        return None
+    p = subprocess.run([sys.executable, os.path.join(HERE, "..", "trader-broker", "paper.py"), "manage"],
+                       capture_output=True, text=True, timeout=120)
+    out = (p.stdout + p.stderr).strip()
+    for line in out.splitlines():
+        log("broker: " + line)
+    return out
+
+
+def end_of_day(cfg, o, day, replay=False, picture=True):
+    """The summary file, a picture of the session, one notification (a replay only logs)."""
+    os.makedirs(N.path("sweepday"), exist_ok=True)
+    sweeps = [e for e in o["events"] if e["kind"] == "sweep"]
+    taken = [e for e in o["events"] if e["kind"] == "accepted"]
+    led = N.load_ledger(cfg, replay)
+    trades = [t for t in led["trades"] if (t.get("entry_time") or "")[:10] == day.isoformat()]
+    L_ = ["# Sweep day %s%s" % (day.isoformat(), " (replay)" if replay else ""), "", L.report(o), "",
+          "## Paper trades today", ""]
+    L_ += ["- %s %s x%d: %s -> %s, %s, %s" % (t["entry_time"][11:16], t["name"], t["lots"], N.num(t["entry"]),
+                                             N.num(t["exit"]), t["reason"], N.money(t["pnl"])) for t in trades] or ["- none"]
+    pic = None
+    ok = picture and tv_state()[0]
+    if ok:
+        try:
+            pic = TV.snapshot(day, N.path("charts/sweepday-%s%s.png" % (day.strftime("%Y%m%d"), "-replay" if replay else "")))
+            L_ += ["", "picture: %s" % pic]
+        except N.NiftyError as e:
+            log("snapshot failed: %s" % e)
+    path = N.path("sweepday/%s%s.md" % (day.isoformat(), "-replay" if replay else ""))
+    with open(path, "w") as f:
+        f.write("\n".join(L_) + "\n")
+    pnl = sum(t["pnl"] for t in trades)
+    msg = "%d sweeps (%d with a setup), %d held breaks; %d paper trades, %s" % (
+        len(sweeps), sum(1 for e in sweeps if "none" not in e["setup"]), len(taken), len(trades), N.money(pnl))
+    if not replay:
+        N.notify("NIFTY sweep day done", msg, cfg)
+    log("end of day: %s; summary %s" % (msg, path))
+    return path
+
+
+# ------------------------------------------------------------------ replay: the same day on past bars
+
+def chain(cmd, *args):
+    """Run one of the trader skills exactly as the workflow does; returns (exit code, output)."""
+    script = {"exit": ("trader-exit", "exit.py"), "size": ("trader-budget", "size.py"), "risk": ("trader-risk", "check.py"),
+              "paper": ("trader-broker", "paper.py")}[cmd]
+    p = subprocess.run([sys.executable, os.path.join(HERE, "..", script[0], script[1])] + list(args),
+                       capture_output=True, text=True, timeout=180)
+    out = (p.stdout + p.stderr).strip()
+    for line in out.splitlines():
+        log("    %s| %s" % (cmd, line))
+    return p.returncode, out
+
+
+def take_replay(cfg, d, o, now, words):
+    """Stage 3-4 on a past setup, through the real skills: entry -> exit -> budget -> risk -> ticket -> fill."""
+    st = o["now"]["setup"]
+    log("  TAKE the %s sweep: %s NIFTY from %s, stop %s, target %s" % (
+        o["now"]["sweep_at"], st["dir"], N.num(st["entry"]), N.num(st["stop"]), N.num(st["target"])))
+    try:
+        out = L.make_entry(d, o, cfg, now, True)
+    except N.NiftyError as e:
+        log("    entry| refused: %s" % e)
+        return False
+    for line in out.splitlines():
+        log("    entry| " + line)
+    if chain("exit", "--stop", "spot", "--spot-stop", "%.2f" % st["stop"], "--target-r", "2")[0] != 0:
+        return False
+    if chain("size")[0] != 0:
+        return False
+    if chain("risk")[0] != 0:
+        log("  risk BLOCKED it: no trade")
+        return False
+    chain("paper", "ticket")
+    log("  yes (replay, your words): %r" % words)
+    return chain("paper", "buy", "--yes", words)[0] == 0
+
+
+def replay_day(cfg, day, start, words, draw=True):
+    """One past session through the job's loop, bar by bar, with the trade chain on each tradeable sweep."""
+    hist = L.cached_history()
+    if day not in hist:
+        log("%s is not in the cached history" % day)
+        return
+    log("==== replay %s from %s IST ====" % (day, start.strftime("%H:%M")))
+    tok_ok, tok = token_state()
+    tv_ok, tvw = tv_state()
+    log("preflight: %s; %s" % (tok, tvw))
+    t0 = datetime.datetime.combine(day, start)
+    d = L.load(t0, False)
+    o, _ = L.read(d, cfg)
+    if t0.time() < N.OPEN:
+        log("pre-open map: BSL %s | SSL %s" % (", ".join(L.zone_text(z)[0] for z in o["bsl"][:3]),
+                                              ", ".join(L.zone_text(z)[0] for z in o["ssl"][:3])))
+        if draw and tv_ok:
+            log("drew the pre-open map: %s" % L.draw_quietly(o, cfg, True))
+    seen = set()
+    for b in hist[day]:
+        now = b["t"] + STEP
+        if now <= t0:
+            continue
+        d = L.load(now, False)
+        o, _ = L.read(d, cfg)
+        for title, msg, ring in L.new_events(o, seen):
+            log("%s %s: %s" % ("RING" if ring else "    ", title, msg))
+        if N.load_ledger(cfg, True)["positions"]:
+            chain("paper", "manage", "--now", N.stamp(now))
+        if o["now"] and o["now"]["sweep_at"] == b["t"].strftime("%H:%M") and not N.load_ledger(cfg, True)["positions"]:
+            take_replay(cfg, d, o, now, words)
+        if draw and tv_ok:
+            r = L.draw_quietly(o, cfg, True)
+            if r and not r.get("skipped"):
+                log("drew %s shapes" % r.get("ids"))
+        log("the %s bar closed %s" % (b["t"].strftime("%H:%M"), N.num(o["close"])))
+    if N.load_ledger(cfg, True)["positions"]:
+        chain("paper", "manage", "--now", N.stamp(datetime.datetime.combine(day, N.CLOSE)))
+    end_of_day(cfg, o, day, replay=True, picture=draw)
+
+
+def replay(a):
+    cfg = N.config()
+    if a.fresh and os.path.exists(N.path(N.ledger_name(True))):
+        keep = N.path("ledger-replay-%s.json" % N.now_ist().strftime("%Y%m%d-%H%M%S"))
+        os.rename(N.path(N.ledger_name(True)), keep)
+        log("started a fresh replay ledger; the old one is %s" % keep)
+    first, last = datetime.date.fromisoformat(a.start[:10]), datetime.date.fromisoformat(a.end)
+    start = N.parse_hhmm(a.start[11:16] if len(a.start) > 10 else "09:00")
+    hist = L.cached_history()
+    days = [x for x in sorted(hist) if first <= x <= last]
+    for n, day in enumerate(days):
+        replay_day(cfg, day, start if n == 0 else datetime.time(9, 0), a.yes, draw=not a.no_draw)
+    led = N.load_ledger(cfg, True)
+    tr = [t for t in led["trades"] if first.isoformat() <= t["entry_time"][:10] <= last.isoformat()]
+    log("==== replay done: %d paper trades, P&L %s, replay cash %s ====" % (
+        len(tr), N.money(sum(t["pnl"] for t in tr)), N.money(led["cash"])))
+    return 0
+
+
+def run(a):
+    os.makedirs(N.path("."), exist_ok=True)
+    with open(N.path(".sweepday.lock"), "w") as lockf:
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            log("another sweep day is already running: leaving")
+            return 0
+        return _day(a)
+
+
+def _day(a):
+    cfg = N.config()
+    now = N.now_ist()
+    ok, why = N.trading_day(now.date())
+    if not ok:
+        log("not a trading day (%s): nothing to do" % why)
+        return 0
+    until = min(N.parse_hhmm(a.until), N.CLOSE)
+    once = Once(cfg)
+    seen, last_bar, preopen_drawn, last_o = set(), None, False, None
+    log("sweep day started; watching until %s IST" % until.strftime("%H:%M"))
+    while True:
+        now = N.now_ist()
+        if now.time() >= until:
+            break
+        try:
+            tok_ok, tok = token_state()
+            if not tok_ok:
+                once.bad("token", "NIFTY sweep day: Dhan token", tok)
+                time.sleep(max(a.every, 300))
+                continue
+            once.good("token", "Dhan token is back: " + tok)
+            if "before the close" in tok:
+                once.bad("token-soon", "NIFTY sweep day: Dhan token", tok)
+            tv_ok, tvw = tv_state()
+            if tv_ok:
+                once.good("tv", tvw)
+            else:
+                once.bad("tv", "NIFTY sweep day: TradingView", tvw)
+            opened = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP
+            if not opened:
+                if not preopen_drawn:
+                    d = L.load(now, True)
+                    o, _ = L.read(d, cfg)
+                    N.write_json("liquidity.json", o)
+                    log("pre-open map: BSL %s | SSL %s" % (
+                        ", ".join(L.zone_text(z)[0] for z in o["bsl"][:3]), ", ".join(L.zone_text(z)[0] for z in o["ssl"][:3])))
+                    if tv_ok:
+                        r = L.draw_quietly(o, cfg)
+                        log("drew the pre-open map: %s" % r)
+                    preopen_drawn = True
+                time.sleep(a.every)
+                continue
+            d = L.load(now, True)
+            if d["today"] and d["today"][-1]["t"] != last_bar:
+                last_bar = d["today"][-1]["t"]
+                o, _ = L.read(d, cfg)
+                last_o = o
+                N.write_json("liquidity.json", o)
+                for title, msg, ring in L.new_events(o, seen):
+                    log("%s %s: %s" % (">>>" if ring else "   ", title, msg))
+                    if ring:
+                        N.notify(title, msg + " Take it in Claude: /trader-sweep-day", cfg)
+                settle_paper(cfg)
+                if tv_ok:
+                    r = L.draw_quietly(o, cfg)
+                    if r and not r.get("skipped"):
+                        log("drew: %s" % r)
+                log("the %s bar closed %s" % (N.clock(last_bar), N.num(o["close"])))
+            once.good("error")
+        except Exception as e:                                   # a bad pass must not end the day
+            once.bad("error", "NIFTY sweep day: a pass failed", "%s: %s" % (type(e).__name__, e))
+        time.sleep(a.every)
+    try:
+        d = L.load(N.now_ist(), True)
+        o, _ = L.read(d, cfg)
+        N.write_json("liquidity.json", o)
+        settle_paper(cfg)
+        if tv_state()[0]:
+            L.draw_quietly(o, cfg)
+        end_of_day(cfg, o, now.date())
+    except Exception as e:
+        once.bad("eod", "NIFTY sweep day: end of day failed", "%s: %s" % (type(e).__name__, e))
+        if last_o:
+            log("last read was at %s" % last_o["as_of"])
+    return 0
+
+
+def preflight(a):
+    cfg = N.config()
+    tok_ok, tok = token_state()
+    tv_ok, tvw = tv_state()
+    print("Dhan:        %s" % tok)
+    print("TradingView: %s" % tvw)
+    print("schedule:    %s" % schedule_text())
+    N.notify("NIFTY sweep day: preflight", "Dhan %s; TradingView %s" % ("ok" if tok_ok else "NOT OK", "ok" if tv_ok else "NOT OK"),
+             cfg)
+    return 0 if tok_ok and tv_ok else 1
+
+
+def plist_dict():
+    logs = N.path("logs")
+    return {"Label": LABEL,
+            "ProgramArguments": [PYTHON, "-u", os.path.join(HERE, "sweepday.py"), "run"],
+            "StartCalendarInterval": [{"Weekday": w, "Hour": 9, "Minute": 0} for w in range(1, 6)],
+            "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                                     "NIFTY_TRADER_HOME": N.HOME},
+            "StandardOutPath": os.path.join(logs, "sweepday.log"),
+            "StandardErrorPath": os.path.join(logs, "sweepday.log"),
+            "ProcessType": "Background"}
+
+
+def schedule_text():
+    if not os.path.exists(PLIST):
+        return "not installed"
+    p = subprocess.run(["launchctl", "print", "gui/%d/%s" % (os.getuid(), LABEL)], capture_output=True, text=True)
+    return "installed (%s), weekdays 09:00 IST, log %s" % ("loaded" if p.returncode == 0 else "NOT loaded",
+                                                         os.path.join(N.path("logs"), "sweepday.log"))
+
+
+def install_schedule(a):
+    os.makedirs(N.path("logs"), exist_ok=True)
+    os.makedirs(os.path.dirname(PLIST), exist_ok=True)
+    with open(PLIST, "wb") as f:
+        plistlib.dump(plist_dict(), f)
+    dom = "gui/%d" % os.getuid()
+    subprocess.run(["launchctl", "bootout", "%s/%s" % (dom, LABEL)], capture_output=True)
+    p = subprocess.run(["launchctl", "bootstrap", dom, PLIST], capture_output=True, text=True)
+    if p.returncode != 0:
+        print("launchctl bootstrap failed: %s" % (p.stderr or p.stdout).strip(), file=sys.stderr)
+        return 1
+    print("installed %s: weekdays 09:00 IST (macOS local time must be IST), %s" % (PLIST, schedule_text()))
+    return 0
+
+
+def uninstall_schedule(a):
+    subprocess.run(["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), LABEL)], capture_output=True)
+    if os.path.exists(PLIST):
+        os.remove(PLIST)
+    print("removed the sweep-day schedule")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="The NIFTY sweep day in the background (paper only)")
+    ap.add_argument("cmd", choices=("run", "preflight", "install-schedule", "uninstall-schedule", "schedule-status", "replay"))
+    ap.add_argument("--start", help="replay: first session, 'YYYY-MM-DD HH:MM' (default 09:00)")
+    ap.add_argument("--end", help="replay: last session, YYYY-MM-DD")
+    ap.add_argument("--yes", default="replay test", help="replay: the user's words, recorded on each paper fill")
+    ap.add_argument("--no-draw", action="store_true", help="replay: do not draw on TradingView (no picture either)")
+    ap.add_argument("--fresh", action="store_true", help="replay: start a new replay ledger (the old one is kept aside)")
+    ap.add_argument("--every", type=int, default=60, help="run: seconds between checks")
+    ap.add_argument("--until", default="15:30", help="run: stop watching at this IST time")
+    a = ap.parse_args(argv)
+    if a.cmd == "schedule-status":
+        print(schedule_text())
+        return 0
+    return {"run": run, "preflight": preflight, "install-schedule": install_schedule,
+            "uninstall-schedule": uninstall_schedule, "replay": replay}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

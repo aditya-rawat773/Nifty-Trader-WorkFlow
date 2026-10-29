@@ -1,0 +1,152 @@
+---
+name: trader-liquidity
+description: >-
+  NIFTY liquidity map and liquidity-sweep finder, learned from the "LIQUIDITY SWEEP"
+  notes (liquidity -> sweep -> confirmation -> execution). Shows where stops rest:
+  buy-side liquidity (BSL) above (PDH, prior week high, day high, equal highs, untaken
+  swing highs, round numbers) and sell-side liquidity (SSL) below, as zones graded weak /
+  medium / strong. Then which pools today has swept (traded beyond and closed back
+  inside: a stop hunt) or taken (the break held), any sweep in progress with the close
+  that would confirm it, and the trade a confirmed sweep offers (short / PE after a BSL
+  sweep, long / CE after an SSL sweep, stop beyond the sweep, 2R target) with the live
+  option. Also scans past sessions, draws a chart and can watch live, ringing on each
+  pierce, sweep and held break. The rule's frozen backtest found no edge; it says so.
+  Describes; never trades. Use when the user says "liquidity sweep", "where is the
+  liquidity", "find liquidity in nifty", "stop hunt", "BSL", "SSL", "buy-side liquidity",
+  "sell-side liquidity", "liquidity grab", "was PDH swept", "equal highs", "trap at the
+  high", "show me the sweeps", or runs /trader-liquidity.
+argument-hint: "[scan|watch] [--now 'YYYY-MM-DD HH:MM'] [--chart] [--json] [--days N]"
+---
+
+# trader-liquidity (NIFTY liquidity pools and sweeps)
+
+NIFTY 50 index only. The script computes everything from Dhan's 5-minute bars. Your job is to present it clearly and honestly.
+
+`${CLAUDE_SKILL_DIR}` is this skill's folder. It reuses `../trader-analysis` (the 5m history cache and its swing and ATR code), so both skills must be installed.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py"                           # now, completed bars only
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py" --chart                   # also an HTML chart (path printed at the end)
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py" --now "2026-10-19 09:30"  # replay a session (cached bars; no option chain)
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py" --json                    # every number (also ~/dayT/trader/liquidity.json)
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py" scan --days 10            # every sweep of the last 10 sessions, with results
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py" watch [--draw]            # ring on tradeable sweeps (and redraw each bar)
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py" draw [--remove]           # draw the read on the TradingView Claude layout
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py" entry                     # a live setup -> entry.json -> /trader-exit ...
+```
+
+The whole day (background job, alerts, taking a setup through exit, budget, risk and the paper broker) is the
+`/trader-sweep-day` workflow. Use it when the user wants to trade a sweep or asks about the daily routine.
+
+- **Before 09:15**, or on a holiday, it maps the pools for the next session from the last close.
+- A run takes under a second once the day's history is cached.
+- **Replays** of a cached session need no Dhan token. Live runs need one. If the token has expired, say so and point to `python3 ~/.claude/skills/trader-scanner/niftyopt.py token --set`. Never ask for the token's value.
+- `watch` runs until 15:30 or `--until`. Run it in the background, tell the user it is running, and relay its rings.
+  - It rings only for a confirmed sweep with a setup, and for a held break of a strong pool. Pierces are printed, not rung.
+  - So far it has run only on a simulated clock over the recorded 19 Oct bars (tests), not in a live session.
+- `draw` works only on the TradingView **Claude** layout (NSE:NIFTY), through `tvbridge.mjs` and `~/tradingview-mcp`:
+  - it checks the layout before every shape;
+  - it removes only the shapes it drew itself (ids in `~/dayT/trader/tv-liquidity-drawings.json`);
+  - it never changes indicators, symbol or timeframe.
+- `entry` is live only. It refuses without a live setup, or while a paper position is open. It writes `entry.json` (setup `sweep`, the contract at the live ask) and prints the exact `/trader-exit`, `/trader-budget`, `/trader-risk` and ticket commands.
+- **Sharing the chart:** send it with SendUserFile (render).
+
+## How to present it
+
+1. **Where price sits between the pools, in one or two lines.** For example: "NIFTY 22,937, 25 pts under the PDH buy-side pool, 3 pts over a weak swing low".
+2. **The pools, nearest first on each side.** Give the zone, its grade and its distance. Name what makes it up (PDH, equal highs x2, round 23,000...).
+3. **Today's sweeps and breaks, in order.** A sweep is "traded N pts beyond, closed back below / above X". For each one, give the plan the script printed and its result so far.
+   - Say plainly when a sweep is tiny: a 1-point poke counts under this rule.
+   - Say plainly when a pool was taken and the break held. That is the opposite of a sweep.
+4. **In progress.** If a pool has been pierced but not resolved, give the exact close that would confirm the sweep and the bar it must come by.
+5. **Setup now**, only if the script prints one:
+   - direction and option (PE after a buy-side sweep, CE after a sell-side sweep);
+   - entry, stop and target;
+   - the contract with its ask and delta, and the rupee risk per lot;
+   - whether it falls outside the user's entry window.
+6. **One line of honesty, always:**
+   - The rule was frozen and tested on 30 Oct 2026, before any profit numbers were run.
+     - Out of sample (Mar 2024 – Aug 2025): −0.097R a trade after costs, t −2.2, 873 trades.
+     - In the PDF's own period: −0.159R.
+     - Daily-level sweeps only: −0.117R.
+   - The PDF's examples are hand-picked winners. As this rule trades them, 18 hit the target and 6 the stop, but taken as a whole the setup lost money.
+   - So the output is a map of where stops rest and what price did there, not a signal. Paper only; not advice.
+
+**Rules:**
+- Use only numbers the script printed. Never invent a pool, a sweep or a price.
+- Completed bars only. A sweep is confirmed only on a closed 5m bar.
+- Never say a pool "will" be swept or that a sweep "will" reverse.
+- A plan is not an order. To paper-trade one, the next steps are `/trader-exit`, `/trader-budget`, `/trader-risk` and `/trader-broker`.
+- For a full market read use `/trader-analysis`. For one level the user names, use `/trader-level`.
+
+## Definitions (mechanical, in sweep.py; frozen 30 Oct 2026)
+
+ATR is the daily ATR(14) from prior sessions. tol = max(5 pts, 0.04 ATR).
+
+**Pools.** Levels known before the bar being judged and still **untaken**: no bar has traded beyond them since they formed. Once taken, a level is gone for the session.
+- PDH, PDL, PDC.
+- Prior week high / low, unless taken earlier this week.
+- The day's high / low, once it is 6 bars (30 min) old.
+- 5m fractal swing highs / lows (n = 2) from today and the 2 prior sessions.
+- Round 100s within 2 ATR. 500s count double.
+
+Levels within 2 × tol of the nearest one form a **zone**:
+- Two or more swings in a zone = equal highs / lows.
+- Above the last close a zone is **BSL** (shorts' stops, breakout buy orders); below it, **SSL**.
+
+**Grade.** The sum of the zone's weights:
+- 2 each: PDH, PDL, prior week high / low, a round 500;
+- 1 each: PDC, day high / low, each swing, a round 100.
+- 4+ = strong, 2–3 = medium, 1 = weak.
+
+**Pierce.** A bar trades beyond the zone's near edge (a gap open counts).
+
+**Sweep.** Within 6 bars of the pierce (the pierce bar included), a bar closes back beyond that edge (below a BSL zone's bottom, above an SSL zone's top). This is the "rejection / reclaim" confirmation in the notes.
+
+**Accepted.** 6 bars pass without that close: the liquidity was taken and the break held.
+
+**Setup**
+- BSL sweep → short (a PE). SSL sweep → long (a CE).
+- Entry at the confirming close.
+- Stop beyond the sweep's extreme + 0.05 ATR, at least max(20 pts, 0.10 ATR) from the entry.
+- No setup if the stop is over 0.60 ATR away, or the sweep confirms after 14:30.
+- Target 2R. Flat by 15:15.
+- The result shown uses the stop first when a bar touches both.
+
+**One per bar.** One event per bar and side: the strongest zone, then the outermost.
+
+**How it matches the notes** (research/sweep-recall.md)
+- It finds 29 of the PDF's 42 dated examples at the PDF's entry candle, and 4 more 20–45 minutes earlier.
+- 5 of the 9 misses are 3-minute charts.
+- The notes also allow a "structure" confirmation and reuse bands that were wicked earlier. This rule does neither.
+
+## The test (research/SWEEP-PLAN.md, research/sweep-backtest.md)
+
+Pre-registered and frozen before the run. Spot NIFTY, one trade at a time, ₹84 a lot round trip at 0.5 delta.
+
+| slice | trades | avg R after costs | t (daily) |
+| --- | --- | --- | --- |
+| all sweeps, out of sample (Mar 2024 – Aug 2025) | 873 | −0.097 | −2.2 |
+| all sweeps, PDF period (Sep 2025 – Oct 2026) | 719 | −0.159 | −3.0 |
+| daily-level sweeps, out of sample | 299 | −0.117 | −1.6 |
+| daily-level sweeps, PDF period | 226 | −0.092 | −1.0 |
+
+- Both variants fail.
+- 1R, 1.5R and 3R targets were also negative in both periods.
+- The best-looking slices were not judged and are not edges. Don't present them as setups:
+  - entries before 10:30: +0.004R;
+  - strong zones: −0.030R.
+- Real option premiums usually run 0.05–0.15R a trade worse than spot.
+
+## Files
+
+| file | what |
+| --- | --- |
+| `~/dayT/trader/liquidity.json` | the last read, every number |
+| `~/dayT/trader/charts/liquidity-*.html` | charts from `--chart` |
+| `~/dayT/trader/cache/history-5m.json` | the shared 5m history (trader-analysis) |
+| `sweep.py` | the rule: pools, zones, pierce, sweep, setup, outcome |
+| `tvdraw.py`, `tvbridge.mjs` | TradingView drawing (Claude layout only) and session pictures |
+| `sweepday.py` | the background day for `/trader-sweep-day` (launchd, weekdays 09:00) |
+| `~/dayT/trader/tv-liquidity-drawings.json` | the ids of the drawings this skill owns |
+| `~/dayT/trader/sweepday/<date>.md`, `logs/sweepday.log` | end-of-day summaries and the job's log |

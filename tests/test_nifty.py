@@ -1,0 +1,1165 @@
+#!/usr/bin/env python3
+"""Offline tests for the NIFTY options paper-trading skills. Standard library only.
+
+    python3 -m unittest discover -s tests -v      # from the nifty-trader folder
+
+No network and no credentials: the Dhan client serves saved responses from
+tests/fixtures/dhan (real Oct 19 and Oct 22 2026 sessions) and state goes to a temp folder.
+"""
+
+import atexit
+import datetime
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FIX = os.path.join(ROOT, "tests", "fixtures", "dhan")
+sys.dont_write_bytecode = True
+HOME = tempfile.mkdtemp(prefix="nifty-test-")
+atexit.register(shutil.rmtree, HOME, True)
+os.environ["NIFTY_TRADER_HOME"] = HOME
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+os.environ["DHAN_FIXTURES"] = FIX
+os.environ.pop("DHAN_RECORD", None)
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+import niftyopt as N  # noqa: E402
+
+
+def load(skill, name):
+    spec = importlib.util.spec_from_file_location("t_" + name, os.path.join(ROOT, "skills", skill, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+entry = load("trader-entry", "entry")
+exitp = load("trader-exit", "exit")
+size = load("trader-budget", "size")
+check = load("trader-risk", "check")
+paper = load("trader-broker", "paper")
+tm = load("trader-timemachine", "timemachine")
+sys.path.insert(0, os.path.join(ROOT, "skills", "trader-analysis"))
+ta = load("trader-analysis", "ta")
+sys.modules["ta"] = ta
+an = load("trader-analysis", "analyze")
+alerts = load("trader-alerts", "alerts")
+lvl = load("trader-level", "level")
+sys.path.insert(0, os.path.join(ROOT, "skills", "trader-liquidity"))
+sw = load("trader-liquidity", "sweep")
+liq = load("trader-liquidity", "liquidity")
+
+D = datetime.date(2026, 10, 22)
+CFG = dict(N.DEFAULTS)
+
+
+def bars(closes, day=D, start="09:15", step=5, spread=5.0):
+    t = datetime.datetime.combine(day, N.parse_hhmm(start))
+    out = []
+    for c in closes:
+        out.append({"t": t, "o": c, "h": c + spread, "l": c - spread, "c": c, "v": 0, "oi": 0})
+        t += datetime.timedelta(minutes=step)
+    return out
+
+
+def at(hhmm, day=D):
+    return datetime.datetime.combine(day, N.parse_hhmm(hhmm))
+
+
+ENTRY = {"day": "2026-10-22", "time": "2026-10-22 10:25:00", "bar": "2026-10-22 10:20:00", "setup": "orb",
+         "side": "CE", "spot": 22726.10, "level": 22697.55,
+         "or": {"high": 22697.55, "low": 22557.95, "mid": 22627.75, "minutes": 15}, "interval": 5,
+         "contract": {"expiry": "2026-10-27", "strike": 22750, "side": "CE", "security_id": 51342,
+                      "name": "NIFTY 27 OCT 22750 CE", "lot_size": 65, "strike_choice": "ATM"},
+         "premium": {"entry": 162.6, "ltp": 162.6, "bid": None, "ask": None, "iv": None, "delta": 0.5,
+                     "source": "replay"}, "mode": "replay"}
+
+
+class Guard(unittest.TestCase):
+    def test_order_paths_refused(self):
+        dh = N.Dhan()
+        for p in ("/orders", "/super/orders", "/orders/slicing", "/killswitch", "/positions", "/positions/convert",
+                  "/fundlimit", "/alerts/orders", "/RenewToken", "/marketfeed/ltp/../../orders"):
+            with self.assertRaises(N.DhanError, msg=p):
+                dh.post(p, {})
+
+    def test_no_order_code_in_skills(self):
+        bad = ("/orders", "place_order", "placeorder", "super/orders", "killswitch", "alpaca", "sandbox.dhan")
+        for dirpath, _, files in os.walk(os.path.join(ROOT, "skills")):
+            for f in files:
+                if f.endswith(".py"):
+                    with open(os.path.join(dirpath, f)) as fh:
+                        text = fh.read().lower()
+                    for b in bad:
+                        self.assertNotIn(b, text, "%s mentions %s" % (f, b))
+
+
+class Calendar(unittest.TestCase):
+    def test_holidays_and_sessions(self):
+        self.assertFalse(N.trading_day(datetime.date(2026, 10, 20))[0])      # Dussehra
+        self.assertFalse(N.trading_day(datetime.date(2026, 10, 24))[0])      # Saturday
+        self.assertTrue(N.trading_day(datetime.date(2026, 2, 1))[0])         # Budget Sunday
+        self.assertTrue(N.trading_day(datetime.date(2026, 3, 20))[0])        # was wrongly listed before
+        st = N.market_status(at("09:00"))
+        self.assertEqual(st["phase"], "pre-open")
+        self.assertTrue(N.market_status(at("10:00"))["open"])
+        self.assertEqual(N.market_status(at("15:30"))["phase"], "closed")
+
+    def test_weekly_expiries_move_before_holidays(self):
+        e = N.weekly_expiry_days(datetime.date(2026, 10, 1), datetime.date(2026, 11, 30))
+        for d in ("2026-10-06", "2026-10-13", "2026-10-19", "2026-10-27", "2026-11-03", "2026-11-09", "2026-11-23"):
+            self.assertIn(datetime.date.fromisoformat(d), e)
+        self.assertNotIn(datetime.date(2026, 10, 20), e)
+
+
+class Options(unittest.TestCase):
+    def test_strikes(self):
+        self.assertEqual(N.pick_strike(22687.65, "CE", "ATM"), 22700)
+        self.assertEqual(N.pick_strike(22687.65, "CE", "ITM1"), 22650)
+        self.assertEqual(N.pick_strike(22687.65, "PE", "ITM1"), 22750)
+        self.assertEqual(N.pick_strike(22687.65, "CE", "OTM2"), 22800)
+        self.assertEqual(N.pick_strike(22687.65, "PE", "OTM2"), 22600)
+        with self.assertRaises(N.NiftyError):
+            N.strike_offset("DEEP", "CE")
+
+    def test_expiry_roll(self):
+        exps = [datetime.date(2026, 10, 27), datetime.date(2026, 11, 3)]
+        self.assertEqual(N.pick_expiry(exps, datetime.date(2026, 10, 23)), exps[0])
+        self.assertEqual(N.pick_expiry(exps, exps[0], True), exps[1])
+        self.assertEqual(N.pick_expiry(exps, exps[0], False), exps[0])
+
+    def test_ticks_and_contracts(self):
+        self.assertEqual(N.tick_down(113.82), 113.8)
+        self.assertEqual(N.tick_up(260.21), 260.25)
+        self.assertEqual(N.tick_down(113.80), 113.8)
+        self.assertEqual(N.parse_contract("22700ce"), (22700.0, "CE"))
+        self.assertEqual(N.parse_contract("NIFTY 22700 PUT"), (22700.0, "PE"))
+        self.assertEqual(N.contract_name(datetime.date(2026, 10, 27), 22750, "CE"), "NIFTY 27 OCT 22750 CE")
+
+    def test_bar_exit(self):
+        b = {"o": 100, "h": 110, "l": 90, "c": 100}
+        self.assertEqual(N.bar_exit(b, 95, 120), ("stop", 95))
+        self.assertEqual(N.bar_exit(b, 85, 105), ("target", 105))
+        self.assertEqual(N.bar_exit(b, 95, 105), ("stop", 95))                  # both: the stop
+        self.assertEqual(N.bar_exit({"o": 80, "h": 85, "l": 78, "c": 82}, 90, 120), ("stop", 80))  # gap
+        self.assertIsNone(N.bar_exit(b, 80, 120))
+
+    def test_charges(self):
+        c = N.charges(10000, 12000, CFG)
+        self.assertGreater(c, 40)       # two orders of brokerage plus taxes
+        self.assertLess(c, 80)
+
+
+class Signal(unittest.TestCase):
+    # 9:15, 9:20, 9:25 make the range 95..115 (closes 100, 110, 105 +/- 5)
+    RANGE = [100, 110, 105]
+
+    def test_building_then_waiting(self):
+        b = bars(self.RANGE + [108])
+        self.assertEqual(N.signal(b, at("09:25"), CFG, 5, 15)["status"], "building")
+        s = N.signal(b, at("09:35"), CFG, 5, 15)
+        self.assertEqual(s["status"], "waiting")
+        self.assertEqual((s["up"], s["down"]), (115, 95))
+
+    def test_ce_and_pe_triggers(self):
+        s = N.signal(bars(self.RANGE + [108, 116]), at("09:45"), CFG, 5, 15)
+        self.assertEqual((s["status"], s["side"], s["spot"]), ("triggered", "CE", 116))
+        self.assertEqual(s["time"], at("09:40"))
+        s = N.signal(bars(self.RANGE + [94]), at("09:40"), CFG, 5, 15)
+        self.assertEqual((s["status"], s["side"]), ("triggered", "PE"))
+        s = N.signal(bars(self.RANGE + [94, 116]), at("09:45"), CFG, 5, 15, side="ce")
+        self.assertEqual((s["status"], s["side"]), ("triggered", "CE"))
+
+    def test_wick_and_open_bar_do_not_trigger(self):
+        b = bars(self.RANGE + [112])
+        b[-1]["h"] = 130                      # a wick far above the range
+        self.assertEqual(N.signal(b, at("09:40"), CFG, 5, 15)["status"], "waiting")
+        b = bars(self.RANGE + [120])           # 9:30 bar still forming at 9:33
+        self.assertEqual(N.signal(b, at("09:33"), CFG, 5, 15)["status"], "waiting")
+
+    def test_window_and_closed_days(self):
+        cfg = dict(CFG, no_entries_after="09:35")
+        s = N.signal(bars(self.RANGE + [108, 116]), at("10:00"), cfg, 5, 15)
+        self.assertEqual(s["status"], "expired")
+        self.assertEqual(N.signal([], at("10:00", datetime.date(2026, 10, 20)), CFG, 5, 15)["status"], "closed")
+
+    def test_level_setup(self):
+        s = N.signal(bars([100, 101, 99, 102, 98]), at("09:45"), CFG, 5, 15, above=101.5)
+        self.assertEqual((s["status"], s["side"], s["setup"]), ("triggered", "CE", "level"))
+
+
+class Exit(unittest.TestCase):
+    def test_default_plan(self):
+        p = exitp.plan(ENTRY, CFG)
+        self.assertEqual((p["entry"], p["stop"], p["target"]), (162.6, 113.8, 260.2))
+        self.assertEqual(p["spot_stop"], 22627.75)
+        self.assertEqual(p["rr"], 2.0)
+
+    def test_delta_and_refusals(self):
+        p = exitp.plan(ENTRY, CFG, stop="delta")
+        self.assertAlmostEqual(p["stop"], N.tick_down(162.6 - 0.5 * (22726.10 - 22627.75)))
+        with self.assertRaises(exitp.ExitError):
+            exitp.plan(ENTRY, CFG, stop="price", price=170)
+        with self.assertRaises(exitp.ExitError):
+            exitp.plan(ENTRY, CFG, spot_stop="22800")          # above the spot for a CE
+        with self.assertRaises(exitp.ExitError):
+            exitp.plan(ENTRY, CFG, target=150)
+        e = json.loads(json.dumps(ENTRY))
+        e["premium"].update({"bid": 150.0, "ask": 162.6})
+        with self.assertRaises(exitp.ExitError):
+            exitp.plan(e, CFG, stop="price", price=150)        # inside twice the spread
+
+
+def plan_rec(**over):
+    rec = json.loads(json.dumps(ENTRY))
+    rec["plan"] = exitp.plan(ENTRY, CFG)
+    rec.update(over)
+    return rec
+
+
+def ledger(cash=200000):
+    return {"capital": cash, "cash": cash, "positions": [], "trades": []}
+
+
+class Budget(unittest.TestCase):
+    def test_one_lot_by_max_loss(self):
+        order, limits, _ = size.size(plan_rec(), CFG, ledger(), D)
+        self.assertEqual((order["lots"], order["qty"], order["decided_by"]), (1, 65, "max loss per trade"))
+        self.assertTrue(order["paper"])
+        self.assertEqual(order["action"], "BUY")
+
+    def test_refuses_when_one_lot_is_too_much(self):
+        with self.assertRaises(size.SizeError):
+            size.size(plan_rec(), dict(CFG, max_loss_per_trade=2000), ledger(), D)
+        with self.assertRaises(size.SizeError):
+            size.size(plan_rec(), CFG, ledger(cash=5000), D)
+
+    def test_more_room_more_lots(self):
+        cfg = dict(CFG, max_loss_per_trade=20000, daily_loss_limit=50000, max_premium_outlay=40000)
+        order, _, _ = size.size(plan_rec(), cfg, ledger(), D)
+        self.assertEqual((order["lots"], order["decided_by"]), (3, "premium outlay"))
+
+
+class Risk(unittest.TestCase):
+    def setUp(self):
+        self.order, _, _ = size.size(plan_rec(), CFG, ledger(), D)
+
+    def test_pass(self):
+        v, blocks, warns, nums = check.check(self.order, CFG, ledger(), at("10:25"))
+        self.assertEqual(v, "PASS", blocks)
+
+    def blocked(self, order=None, led=None, now=None, cfg=None, fresh=None):
+        v, blocks, _, _ = check.check(order or self.order, cfg or CFG, led or ledger(), now or at("10:25"), fresh)
+        self.assertEqual(v, "BLOCK")
+        return " | ".join(blocks)
+
+    def test_scope(self):
+        for k, val in (("action", "SELL"), ("underlying", "BANKNIFTY"), ("paper", False), ("instrument", "OPTSTK")):
+            o = dict(self.order, **{k: val})
+            self.assertIn("scope", self.blocked(o))
+
+    def test_time(self):
+        self.assertIn("time", self.blocked(now=at("09:20")))
+        self.assertIn("no entries after", self.blocked(now=at("14:45")))
+        self.assertIn("not open", self.blocked(now=at("10:25", datetime.date(2026, 10, 24))))
+
+    def test_daily_and_duplicates(self):
+        led = ledger()
+        led["trades"] = [{"entry_time": "2026-10-22 09:40:00", "exit_time": "2026-10-22 10:00:00", "pnl": -6000.0}]
+        self.assertIn("daily_loss_limit", self.blocked(led=led))
+        led = ledger()
+        led["positions"] = [{"security_id": 51342, "entry": 150, "stop": 120, "qty": 65,
+                             "entry_time": "2026-10-22 09:40:00", "order_id": "x"}]
+        self.assertIn("duplicate", self.blocked(led=led))
+
+    def test_fresh_price_and_spread(self):
+        self.assertIn("max loss", self.blocked(fresh={"bid": 185.0, "ask": 186.0}))
+        self.assertIn("spread", self.blocked(fresh={"bid": 150.0, "ask": 163.0}))
+
+
+class Broker(unittest.TestCase):
+    def test_close_math(self):
+        led = ledger()
+        order, _, _ = size.size(plan_rec(), CFG, led, D)
+        v = {"at": "2026-10-22 10:25:00"}
+        pos = paper._fill_record(order, 162.6, at("10:25"), "yes", CFG, v)
+        led["cash"] -= 162.6 * 65 + pos["entry_charges"]
+        led["positions"].append(pos)
+        t = paper.close_position(led, pos, 260.2, at("11:30"), "target", CFG)
+        self.assertEqual(t["r"], 2.0)
+        self.assertAlmostEqual(t["pnl"], (260.2 - 162.6) * 65 - pos["entry_charges"] - t["exit_charges"], places=2)
+        self.assertFalse(led["positions"])
+        self.assertAlmostEqual(led["cash"], 200000 + t["pnl"], places=2)
+
+
+class Ledger(unittest.TestCase):
+    def test_locked_writers_do_not_lose_updates(self):
+        code = ("import sys, time; sys.path.insert(0, %r); import niftyopt as N\n"
+                "cfg = N.config()\n"
+                "with N.ledger_lock(False):\n"
+                "    led = N.load_ledger(cfg)\n"
+                "    time.sleep(0.4)\n"
+                "    led['positions'].append({'pos_id': sys.argv[1]})\n"
+                "    N.save_ledger(led)\n") % os.path.join(ROOT, "lib")
+        home = tempfile.mkdtemp(prefix="nifty-lock-")
+        env = dict(os.environ, NIFTY_TRADER_HOME=home)
+        procs = [subprocess.Popen([sys.executable, "-c", code, name], env=env) for name in ("A", "B")]
+        for pr in procs:
+            self.assertEqual(pr.wait(), 0)
+        with open(os.path.join(home, "ledger.json")) as fh:
+            ids = sorted(x["pos_id"] for x in json.load(fh)["positions"])
+        shutil.rmtree(home, True)
+        self.assertEqual(ids, ["A", "B"])
+
+
+class FakeSeries:
+    """Strike 100-wide grid; premium of strike k at bar i = base[i] + (atm - k) / 10."""
+
+    def __init__(self, day, closes):
+        self.day = day
+        self.closes = closes
+
+    def bar(self, side, strike, t, code):
+        i = int((t - at("09:15", self.day)).total_seconds() // 300)
+        if not 0 <= i < len(self.closes):
+            return None
+        c = self.closes[i]
+        return {"t": t, "o": c, "h": c + 1, "l": c - 1, "c": c, "k": strike}
+
+
+class TimeMachine(unittest.TestCase):
+    def rule(self, **kw):
+        r = {"side": "both", "strike": "ATM", "stop_pct": 30, "target_pct": 60, "spot_stop": "none",
+             "or_minutes": 15, "slip_pct": 0, "roll": True, "expiry_days": set(), "lot": 65}
+        r.update(kw)
+        return r
+
+    def test_target_and_stop(self):
+        ib = bars([100, 110, 105, 108, 116] + [116] * 70)
+        prem = [100.0] * 5 + [120, 140, 159, 170] + [170] * 66
+        r = tm.replay_day(D, ib, FakeSeries(D, prem), CFG, self.rule())
+        self.assertEqual((r["side"], r["reason"]), ("CE", "target"))
+        self.assertAlmostEqual(r["r"], 2.0, places=2)
+        prem = [100.0] * 5 + [90, 80, 71, 60] + [60] * 66
+        r = tm.replay_day(D, ib, FakeSeries(D, prem), CFG, self.rule())
+        self.assertEqual(r["reason"], "stop")
+        self.assertAlmostEqual(r["r"], -1.0, places=2)
+
+    def test_time_exit_and_no_trigger(self):
+        ib = bars([100, 110, 105, 108, 116] + [116] * 70)
+        r = tm.replay_day(D, ib, FakeSeries(D, [100.0] * 75), CFG, self.rule())
+        self.assertEqual((r["reason"], r["out"]), ("time", at("15:15")))
+        r = tm.replay_day(D, bars([100, 110, 105] + [105] * 72), FakeSeries(D, [100.0] * 75), CFG, self.rule())
+        self.assertEqual(r["skip"], "no trigger")
+
+    def test_summary(self):
+        res = [{"day": D, "side": "CE", "r": r, "rupees_per_lot": r * 1000, "reason": "x"} for r in [2, -1, -1, 2, -1] * 5]
+        s = tm.summarize(res, 1000, 20)
+        self.assertEqual(s["trades"], 25)
+        self.assertAlmostEqual(s["avg_r"], 0.2)
+        self.assertIn("verdict", s)
+
+
+class Alerts(unittest.TestCase):
+    def test_evaluate(self):
+        al = [{"id": "a", "type": "spot_above", "level": 22800},
+              {"id": "b", "type": "premium_below", "level": 120, "contract": {"security_id": 51342}},
+              {"id": "c", "type": "time", "at": "15:10", "day": "2026-10-22"},
+              {"id": "d", "type": "spot_below", "level": 22500, "rung": {"at": "x"}}]
+        rings = alerts.evaluate(al, {"spot": 22810, 51342: 125}, at("15:12"))
+        self.assertEqual(sorted(x[0]["id"] for x in rings), ["a", "c"])
+
+
+def ohlc(rows, day=D, start="09:15"):
+    t = datetime.datetime.combine(day, N.parse_hhmm(start))
+    out = []
+    for o, h, l, c in rows:
+        out.append({"t": t, "o": o, "h": h, "l": l, "c": c, "v": 0, "oi": 0})
+        t += datetime.timedelta(minutes=5)
+    return out
+
+
+PRIOR = {"prev_day": "2026-10-21", "o": 1000.0, "h": 1150.0, "l": 950.0, "c": 1100.0, "avg_range": 20.0}
+A_DAY = [(1050, 1060, 1045, 1055), (1090, 1106, 1088, 1104), (1104, 1121, 1103, 1120)] + [(1120, 1125, 1115, 1121)] * 40
+B_DAY = [(1050, 1060, 1045, 1055), (1090, 1106, 1088, 1104), (1106, 1107, 1090, 1091)] + [(1091, 1095, 1085, 1090)] * 40
+
+
+class Playbook(unittest.TestCase):
+    def test_setup_a_two_candles(self):
+        s = N.pdh_scan(ohlc(A_DAY), at("09:31"), PRIOR, CFG)
+        self.assertEqual((s["status"], s["setup"], s["side"], s["spot"]), ("triggered", "A", "CE", 1120))
+        self.assertEqual((s["stop"], s["target"], s["dist"]), (1080, 1180, 40))      # stop widened to 40
+        self.assertEqual(s["time"], at("09:30"))
+
+    def test_setup_b_trap_and_filters(self):
+        s = N.pdh_scan(ohlc(B_DAY), at("09:31"), PRIOR, CFG)
+        self.assertEqual((s["status"], s["setup"], s["side"], s["spot"], s["stop"]), ("triggered", "B", "PE", 1091, 1131))
+        self.assertEqual(N.pdh_scan(ohlc(B_DAY), at("09:31"), PRIOR, CFG, setups=("A",))["status"], "waiting")
+        narrow = dict(PRIOR, c=1030.0)
+        self.assertEqual(N.pdh_scan(ohlc(A_DAY), at("09:31"), narrow, CFG)["status"], "no-trade")
+        wick = dict(CFG, levels="wick")                                               # PDH 1150: no break
+        self.assertEqual(N.pdh_scan(ohlc(A_DAY), at("09:31"), PRIOR, wick)["status"], "waiting")
+
+    def test_range_and_attempt_limits_switch_off(self):
+        narrow = dict(PRIOR, c=1030.0)
+        off = N.pdh_scan(ohlc(A_DAY), at("09:31"), narrow, dict(CFG, pdh_min_range=0))
+        self.assertEqual(off["status"], "waiting")                                   # scanned (it gaps above PDH)
+        fail = [(1090, 1105, 1089, 1103), (1103, 1104, 1095, 1098)]                # a cross, then back inside (no 60/20)
+        bars_ = ohlc([(1090, 1095, 1085, 1090)] + fail * 2 + [(1098, 1105, 1097, 1103), (1103, 1121, 1102, 1120)])
+        third = lambda m: N.level_signal(bars_, 0, 1100, 1000, 20, {}, ("A", "B"), max_attempts=m)[0]
+        self.assertIsNone(third(2))
+        s = third(0)
+        self.assertEqual((s["setup"], s["side"], s["spot"], s["attempt"]), ("A", "CE", 1120, 3))
+
+    def test_large_candle_enters_on_candle_one(self):
+        rows = [(1050, 1060, 1045, 1055), (1056, 1110, 1055, 1108)] + [(1108, 1112, 1104, 1109)] * 40
+        s = N.pdh_scan(ohlc(rows), at("09:26"), PRIOR, CFG)
+        self.assertEqual((s["setup"], s["spot"], s["bar"]), ("A", 1108, at("09:20")))
+
+    def test_taken_stale_and_cutoff(self):
+        bars_ = ohlc(A_DAY)
+        s = N.pdh_scan(bars_, at("09:45"), PRIOR, CFG)
+        self.assertEqual(s["status"], "waiting")
+        self.assertEqual(s["skipped"][0]["setup"], "A")
+        s = N.pdh_scan(bars_, at("10:00"), PRIOR, CFG, taken={"2026-10-22 09:30:00": None})
+        self.assertEqual(s["status"], "in-trade")
+        s = N.pdh_scan(bars_, at("10:00"), PRIOR, CFG, taken={"2026-10-22 09:30:00": "2026-10-22 09:50:00"})
+        self.assertEqual((s["status"], s["skipped"]), ("waiting", []))
+        late = dict(CFG, pdh_last_entry="09:25")
+        self.assertEqual(N.pdh_scan(bars_, at("09:40"), PRIOR, late)["status"], "expired")
+
+    def test_win_gate(self):
+        led = ledger()
+        self.assertIsNone(N.win_gate(led, D, CFG))
+        lost = {"setup": "A", "entry_time": "2026-10-22 09:30:00", "pnl": -1900.0, "name": "x"}
+        won = dict(lost, pnl=1500.0)
+        led["trades"] = [lost]
+        self.assertIn("trade 1 lost", N.win_gate(led, D, CFG))
+        led["trades"] = [won]
+        self.assertIsNone(N.win_gate(led, D, CFG))
+        led["trades"] = [won, dict(won, entry_time="2026-10-22 10:30:00")]
+        self.assertIn("2 playbook trades", N.win_gate(led, D, CFG))
+        led["trades"] = [dict(lost, setup="orb")]
+        self.assertIsNone(N.win_gate(led, D, CFG))
+        led = ledger()
+        led["positions"] = [dict(won, pos_id="p")]
+        self.assertIn("still open", N.win_gate(led, D, CFG))
+
+    def test_option_at_spot(self):
+        ib = {"o": 120, "h": 200, "l": 100, "c": 150}
+        ob = {"o": 30, "h": 60, "l": 10, "c": 40}
+        self.assertEqual(N.option_at_spot(ob, ib, 110, "CE"), 15)      # CE stop below: 10% up the bar, 10% up the option
+        self.assertEqual(N.option_at_spot(ob, ib, 150, "PE"), 35)      # PE stop above: halfway, the PE halfway down
+        self.assertEqual(N.option_at_spot(ob, dict(ib, o=90), 110, "CE"), 30)      # opened through the stop
+
+
+PB_ENTRY = dict(ENTRY, setup="A", side="CE", spot=1120.0, spot_stop=1080.0, spot_target=1180.0, dist=40.0,
+                level=1100.0, level_key="hi", attempt=1, time="2026-10-22 09:30:00", bar="2026-10-22 09:25:00",
+                premium={"entry": 100.0, "ltp": 100.0, "bid": None, "ask": None, "delta": 0.5, "source": "replay"})
+
+
+def pb_plan(**over):
+    rec = json.loads(json.dumps(PB_ENTRY))
+    rec["plan"] = exitp.plan(PB_ENTRY, CFG, **over)
+    return rec
+
+
+class PlaybookOrders(unittest.TestCase):
+    def test_exit_plan(self):
+        p = exitp.plan(PB_ENTRY, CFG)
+        self.assertEqual((p["stop_on"], p["stop"], p["target"], p["rr"]), ("spot", 80.0, 130.0, 1.5))
+        self.assertEqual((p["spot_stop"], p["spot_target"], p["be_level"], p["flat_by"]), (1080.0, 1180.0, 1150.0, "14:00"))
+        self.assertIsNone(exitp.plan(PB_ENTRY, CFG, breakeven=0)["be_level"])
+        self.assertEqual(exitp.plan(PB_ENTRY, CFG, stop="pct")["stop_on"], "premium")
+        with self.assertRaises(exitp.ExitError):
+            exitp.plan(ENTRY, CFG, stop="pct", breakeven=0.5)                         # breakeven sits on NIFTY
+
+    def test_budget_one_lot(self):
+        order, _, _ = size.size(pb_plan(), dict(CFG, max_loss_per_trade=20000), ledger(), D)
+        self.assertEqual((order["lots"], order["decided_by"], order["setup"], order["stop_on"]),
+                         (1, "playbook lots", "A", "spot"))
+        self.assertEqual((order["be_level"], order["spot_entry"]), (1150.0, 1120.0))
+
+    def test_risk_window_and_gate(self):
+        order, _, _ = size.size(pb_plan(), CFG, ledger(), D)
+        v, blocks, _, _ = check.check(order, CFG, ledger(), at("09:35"))
+        self.assertEqual(v, "PASS", blocks)
+        o2 = dict(order, signal_time="2026-10-27 12:25:00")
+        v, blocks, _, _ = check.check(o2, CFG, ledger(), at("12:30", datetime.date(2026, 10, 27)))
+        self.assertIn("after 12:00 IST (expiry day)", " ".join(blocks))
+        led = ledger()
+        led["trades"] = [{"setup": "B", "entry_time": "2026-10-22 09:20:00", "exit_time": "2026-10-22 09:25:00",
+                          "pnl": -1500.0, "name": "x"}]
+        v, blocks, _, _ = check.check(order, CFG, led, at("09:35"))
+        self.assertIn("win-gate", " ".join(blocks))
+
+    def test_ask_drift_keeps_the_playbook_rr(self):
+        order, _, _ = size.size(pb_plan(), CFG, ledger(), D)
+        v, blocks, _, nums = check.check(order, CFG, ledger(), at("09:35"), {"bid": 100.0, "ask": 100.05, "ltp": 100.0})
+        self.assertEqual(v, "PASS", blocks)
+        self.assertEqual(nums["rr"], 1.5)
+        lv = paper.anchor_spot_order(order, 102.0, 1125.0, CFG)                  # filled 2 points higher, NIFTY 5 higher
+        self.assertEqual(lv["target"], 132.0)                                     # still +30 over the fill
+        self.assertEqual(lv["stop"], N.tick_down(102.0 - 0.5 * (1125.0 - 1080.0)))
+        with self.assertRaises(paper.BrokerError):
+            paper.anchor_spot_order(order, 90.0, 1079.0, CFG)                     # NIFTY already through the stop
+
+    def walk(self, ibars, obars):
+        order, _, _ = size.size(pb_plan(), CFG, ledger(), D)
+        pos = paper._fill_record(order, 100.0, at("09:30"), "yes", CFG, {"at": "x"})
+        with mock.patch.object(N, "option_bars", lambda *a, **k: obars), \
+                mock.patch.object(N, "index_bars", lambda *a, **k: ibars):
+            return paper._bar_walk(None, pos, at("14:30"), CFG)
+
+    def test_paper_breakeven_target_and_stop(self):
+        flat = [(1125, 1128, 1122, 1125)] * 60
+        # 09:30 bar touches the halfway level 1150; 09:35 comes back to the entry 1120: breakeven
+        ib = ohlc([(0, 0, 0, 0)] * 3 + [(1121, 1152, 1118, 1148), (1148, 1149, 1115, 1117)] + flat)
+        ob = ohlc([(0, 0, 0, 0)] * 3 + [(100, 120, 99, 118), (118, 119, 96, 97)] + [(97, 98, 96, 97)] * 60)
+        hit, _, state = self.walk(ib, ob)
+        self.assertEqual((hit[0], hit[2]), ("breakeven", at("09:40")))
+        self.assertTrue(state["armed"])
+        self.assertAlmostEqual(hit[1], 96 + (1120 - 1115) / 34 * 23, places=1)
+        # the option trades through the resting target first
+        ob2 = ohlc([(0, 0, 0, 0)] * 3 + [(100, 131, 99, 128)] + [(128, 129, 127, 128)] * 60)
+        self.assertEqual(self.walk(ib, ob2)[0][:2], ("target", 130.0))
+        # NIFTY touches the original stop before the halfway mark
+        ib3 = ohlc([(0, 0, 0, 0)] * 3 + [(1121, 1124, 1078, 1080)] + flat)
+        ob3 = ohlc([(0, 0, 0, 0)] * 3 + [(100, 101, 79, 80)] + [(80, 81, 79, 80)] * 60)
+        self.assertEqual(self.walk(ib3, ob3)[0][0], "stop")
+        # nothing happens: out at 14:00
+        ib4 = ohlc([(1125, 1128, 1122, 1125)] * 75)
+        ob4 = ohlc([(100, 101, 99, 100)] * 75)
+        self.assertEqual(self.walk(ib4, ob4)[0][:3:2], ("time", at("14:00")))
+
+
+def walk_days(n=40, seed=7, start=datetime.date(2026, 8, 3), with_fut=False):
+    """Deterministic random-walk sessions of 75 five-minute bars."""
+    import random
+    rnd = random.Random(seed)
+    days, fut, p, oi = {}, {}, 22000.0, 1.0e7
+    d = start
+    while len(days) < n:
+        if d.weekday() < 5:
+            bars, fb = [], []
+            t = datetime.datetime.combine(d, N.OPEN)
+            for _ in range(75):
+                o = p
+                c = o + rnd.gauss(0, 12)
+                h, l_ = max(o, c) + abs(rnd.gauss(0, 6)), min(o, c) - abs(rnd.gauss(0, 6))
+                bars.append({"t": t, "o": o, "h": h, "l": l_, "c": c})
+                oi += rnd.gauss(0, 2e4)
+                fb.append({"t": t, "o": o + 20, "h": h + 20, "l": l_ + 20, "c": c + 20, "v": 1e5 + rnd.random() * 1e5, "oi": oi})
+                p = c
+                t += datetime.timedelta(minutes=5)
+            days[d], fut[d] = bars, fb
+        d += datetime.timedelta(days=1)
+    return (days, fut) if with_fut else days
+
+
+class Analysis(unittest.TestCase):
+    def test_swings_known_two_bars_later(self):
+        b = ohlc([(10, 11, 9, 10), (10, 12, 9, 11), (11, 15, 10, 14), (14, 14, 12, 13), (13, 13, 11, 12), (12, 13, 11, 12)])
+        hs = [x for x in ta.swings(b, 2) if x["kind"] == "H"]
+        self.assertEqual([(x["i"], x["price"], x["known"]) for x in hs], [(2, 15, 4)])
+
+    def test_bos_then_choch(self):
+        rows = [(100, 102, 99, 101), (101, 105, 100, 104), (104, 110, 103, 108), (108, 109, 104, 105), (105, 106, 101, 102),
+                (102, 104, 98, 99), (99, 101, 96, 97), (97, 112, 97, 111),     # breaks the 110 swing high: BOS up
+                (111, 113, 108, 109), (109, 110, 104, 105), (105, 106, 100, 101), (101, 102, 93, 94)]   # closes under the 96 low
+        b = ohlc(rows)
+        ev, trend = ta.structure(b, ta.swings(b, 2))
+        self.assertEqual([(e["kind"], e["dir"]) for e in ev][:2], [("BOS", "up"), ("CHoCH", "down")])
+        self.assertEqual(trend, "down")
+
+    def test_fvg_states(self):
+        b = ohlc([(100, 101, 99, 100), (100, 110, 100, 109), (109, 115, 104, 114), (114, 116, 112, 115)])
+        z = ta.fvgs(b, [5.0] * len(b))
+        self.assertEqual((z[0]["dir"], z[0]["bottom"], z[0]["top"], z[0]["state"]), ("bull", 101, 104, "open"))
+        b2 = b + ohlc([(115, 115, 103, 104)], start="09:35")
+        self.assertEqual(ta.fvgs(b2, [5.0] * len(b2))[0]["state"], "touched")
+        b3 = b + ohlc([(115, 115, 100, 101)], start="09:35")
+        self.assertEqual(ta.fvgs(b3, [5.0] * len(b3))[0]["state"], "filled")
+
+    def test_order_block_from_displacement(self):
+        rows = [(98, 100, 97, 99), (99, 101, 98, 100), (100, 104, 99, 103), (103, 108, 102, 107),   # swing high 108
+                (107, 107, 101, 102), (102, 103, 98, 99), (99, 100, 97, 98),                        # last bearish: 97-100
+                (98, 121, 98, 120), (120, 122, 118, 121)]                                           # displacement breaks 108
+        b = ohlc(rows)
+        atrs = [6.0] * len(b)
+        ev, _ = ta.structure(b, ta.swings(b, 2))
+        obs = ta.order_blocks(b, ev, atrs)
+        self.assertTrue(obs)
+        self.assertEqual((obs[-1]["dir"], obs[-1]["top"], obs[-1]["bottom"]), ("bull", 100, 97))
+
+    def test_double_bottom_fails_on_a_close_below_both_lows(self):
+        rows = [(110, 112, 108, 109), (109, 110, 104, 105), (105, 106, 100, 101), (101, 106, 101, 105),
+                (105, 112, 104, 111), (111, 115, 110, 114), (114, 114, 106, 107), (107, 108, 103, 104),
+                (104, 106, 100.05, 102), (102, 107, 101, 106), (106, 109, 104, 108), (108, 108, 96, 97),
+                (97, 99, 95, 96)]
+        b = ohlc(rows)
+        db = [p for p in ta.patterns(b, ta.swings(b, 2), ta.atr(b), window=48) if p["name"] == "double bottom"]
+        self.assertTrue(db)
+        self.assertTrue(db[0]["failed"])
+        self.assertIn("failed", db[0]["detail"])
+
+    def test_outcomes(self):
+        datr = 100.0                                         # u = 25, b = 5, p = 12
+        base = [(100, 101, 99, 100)]
+        hold = ohlc(base + [(100, 112, 100, 111), (111, 130, 110, 128)])
+        self.assertEqual(ta.outcome("R", hold, 0, 105, datr)[0], "hold")
+        fail = ohlc(base + [(100, 112, 100, 111), (111, 112, 100, 101)])
+        self.assertEqual(ta.outcome("R", fail, 0, 105, datr)[0], "fail")
+        rej = ohlc(base + [(100, 101, 74, 75)])
+        self.assertEqual(ta.outcome("R", rej, 0, 105, datr)[0], "reject")
+        pull = ohlc(base + [(100, 100, 87, 90), (90, 112, 90, 111), (111, 131, 110, 130)])
+        self.assertEqual(ta.outcome("R", pull, 0, 105, datr), ("hold", True))
+        self.assertEqual(ta.outcome("S", ohlc(base + [(100, 101, 88, 89), (89, 90, 70, 72)]), 0, 95, datr)[0], "hold")
+
+    def test_no_lookahead_in_episodes(self):
+        days = walk_days(36)
+        ds = sorted(days)
+        full = ta.episodes(days)
+        cut = ta.episodes({d: days[d] for d in ds[:-3]})
+        key = lambda e: (e["t"], e["side"], e["type"], round(e["level"], 4), tuple(round(x, 9) for x in e["f"]), e["outcome"])
+        self.assertTrue(cut)
+        self.assertEqual([key(e) for e in cut], [key(e) for e in full if e["day"] <= ds[-4]])
+
+    def test_live_query_matches_library_episodes(self):
+        """The live odds query must describe a bar exactly as the validated library does."""
+        days = walk_days(36, seed=11)
+        ds = sorted(days)
+        lib = ta.episodes(days)
+        checked = 0
+        for day in ds[-3:]:
+            hist = {d: days[d] for d in ds if d < day}
+            datr = ta.daily_atr(days)[day]
+            for e in [x for x in lib if x["day"] == day][:12]:
+                t = next(i for i, b in enumerate(days[day]) if b["t"] == e["t"])
+                today = days[day][:t + 1]
+                series = ta.build_series({**hist, day: today})
+                q = ta.live_query(e["side"], hist[max(hist)], today, datr, series)
+                self.assertEqual((q["type"], q["level"], q["testing"]), (e["type"], e["level"], True))
+                self.assertEqual([round(x, 9) for x in q["f"]], [round(x, 9) for x in e["f"]])
+                checked += 1
+        self.assertGreater(checked, 10)
+
+    def test_report_renders(self):
+        days, fut = walk_days(40, with_fut=True)
+        ds = sorted(days)
+        today = ds[-1]
+        d = {"day": today, "session": today, "pre_open": False, "hist": {x: days[x] for x in ds[:-1]},
+             "today": days[today][:40], "forming": days[today][40], "prev_day": ds[-2], "fut_id": 1,
+             "fut_expiry": today + datetime.timedelta(days=5), "fut_prev": fut[ds[-2]], "fut_today": fut[today][:40],
+             "spot": None, "fut_q": None, "chain": None}
+        o, frames = an.analyse(d, CFG)
+        text = an.report(o)
+        for part in ("LEVELS", "TREND AND MOMENTUM", "SMART MONEY CONCEPTS", "PATTERNS", "ODDS AT THE NEAREST LEVELS", "READ"):
+            self.assertIn(part, text)
+        self.assertIn(o["read"]["lean"], ("bullish", "bearish", "mixed"))
+        self.assertTrue(o["levels"])
+        page = an.chart(o, frames, os.path.join(HOME, "chart.html"))
+        with open(page) as fh:
+            self.assertIn("<svg", fh.read())
+
+
+class Level(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(lvl.parse_level("22,800"), (22800.0, 22800.0))
+        self.assertEqual(lvl.parse_level("22820-22780"), (22780.0, 22820.0))
+        with self.assertRaises(N.NiftyError):
+            lvl.parse_level("pdh")
+
+    def test_verdicts_and_label(self):
+        none = {"turns": 0, "sessions": 0, "of": 20, "highs": 0, "lows": 0}
+        lv = [("PDH (wick)", 100.0, "daily"), ("VWAP", 201.0, "intraday"), ("CE OI wall 50 L", 200.0, "options")]
+        s = lvl.significance(lv, 200.3, 200.3, 2.0, none, 120.0, "PDH")
+        self.assertEqual((s["verdict"], s["families"]), ("major", ["intraday", "options", "round"]))
+        self.assertEqual((s["label_check"]["ok"], s["label_check"]["real"][0]["off_by"]), (False, 100.3))
+        s = lvl.significance(lv, 130.3, 130.3, 2.0, none, 120.0)
+        self.assertEqual(s["verdict"], "not a known level")
+        self.assertEqual((s["nearest_above"][0]["label"], s["nearest_below"][0]["label"]), ("CE OI wall 50 L", "PDH (wick)"))
+        hist = dict(none, turns=3, sessions=2)
+        self.assertEqual(lvl.significance(lv, 130.3, 130.3, 2.0, hist, 120.0)["families"], ["history"])
+
+    def test_nearest_major(self):
+        hist = walk_days(25)                                                         # prices near 22000: no swings here
+        lv = [("PDH (wick)", 100.0, "daily"), ("VWAP", 201.0, "intraday"), ("CE OI wall 50 L", 200.0, "options")]
+        m = lvl.nearest_major(lv, hist, 150.0, 150.0, 2.0, 150.0, 100.0)
+        self.assertEqual((m["above"]["lo"], m["above"]["hi"], m["above"]["dist"]), (200.0, 200.0, 50.0))
+        self.assertEqual(m["above"]["families"], ["intraday", "options", "round"])
+        self.assertIsNone(m["below"])                                                # PDH 100 + round 100: only minor
+
+    def test_approach(self):
+        up = ohlc([(100, 101, 99, 100)] + [(100 + 4 * i, 104 + 4 * i, 99.5 + 4 * i, 103.5 + 4 * i) for i in range(6)])
+        self.assertTrue(lvl.approach(up, "R", 100.0)["kind"].startswith("impulsive"))
+        chop = ohlc([(100, 101, 99, 100)] + [(100, 103, 98, 101), (101, 103, 98, 100)] * 3)
+        self.assertTrue(lvl.approach(chop, "R", 100.0)["kind"].startswith("grinding"))
+        self.assertTrue(lvl.approach(up, "S", 100.0)["kind"].startswith("moving away"))
+
+    def test_plan_single_level(self):
+        lv = [("a", 1012.0, "daily"), ("b", 1040.0, "daily"), ("c", 960.0, "daily")]
+        p = lvl.plan({"chain": None}, CFG, "R", 1000.0, 1000.0, 100.0, lv, 970.0, 65)
+        b, r = p["breakout"], p["reversal"]
+        self.assertEqual((b["trigger"], b["stop"], b["risk_pts"], b["option"]), (1005.0, 990.0, 15.0, "CE"))
+        self.assertEqual([t["level"] for t in b["targets"]], [1012.0, 1040.0])        # in the way (0.5R), first 1R+
+        self.assertEqual((r["trigger"], r["stop"], r["option"]), (995.0, 1010.0, "PE"))
+        self.assertEqual([t["level"] for t in r["targets"]], [970.0, 960.0])         # VWAP first, then below
+
+    def test_watch_states(self):
+        touch = [(980, 999, 978, 990)]
+        b = ohlc(touch + [(990, 996, 985, 992)] * 3)
+        t0 = lvl.first_touch(b, 1000.0, 1000.0, 100.0, b[0]["t"])
+        self.assertEqual((t0, lvl.state(b, "R", 1000.0, 1000.0, 100.0, t0)), (0, "testing (3 of 12 bars)"))
+        held = ohlc(touch + [(990, 1012, 989, 1010), (1010, 1030, 1008, 1028)])
+        self.assertEqual(lvl.state(held, "R", 1000.0, 1000.0, 100.0, 0), "breakout holds")
+        trap = ohlc(touch + [(990, 1012, 989, 1010), (1010, 1011, 990, 995)])
+        self.assertEqual(lvl.state(trap, "R", 1000.0, 1000.0, 100.0, 0), "trap (the break failed)")
+
+    def test_plan_events_ring_once(self):
+        p = lvl.plan({"chain": None}, CFG, "R", 1000.0, 1000.0, 100.0, [], None, 65)
+        r = {"zone": {"lo": 1000.0, "hi": 1000.0}, "side": "R", "plan": p}
+        b = ohlc([(990, 1001, 989, 1007), (1007, 1009, 997, 998), (998, 999, 990, 994), (994, 996, 980, 985)])
+        fired = set()
+        msgs = [m for x in b for m in lvl.plan_events([x], r, b[0]["t"], fired)]
+        self.assertEqual([m.split(":")[0] for m in msgs], ["BREAKOUT trigger", "the breakout failed", "REJECTION trigger"])
+        self.assertEqual(lvl.plan_events(b, r, b[0]["t"], fired), [])
+
+    def test_read_renders(self):
+        days, fut = walk_days(40, with_fut=True)
+        ds = sorted(days)
+        today = ds[-1]
+        d = {"day": today, "session": today, "pre_open": False, "hist": {x: days[x] for x in ds[:-1]},
+             "today": days[today][:40], "forming": None, "prev_day": ds[-2], "fut_id": 1,
+             "fut_expiry": today + datetime.timedelta(days=5), "fut_prev": fut[ds[-2]], "fut_today": fut[today][:40],
+             "spot": None, "fut_q": None, "chain": None}
+        o, frames = an.analyse(d, CFG)
+        pdh = o["prev"]["h"]
+        r = lvl.read(d, o, frames, CFG, pdh, pdh, "PDH", 65)
+        self.assertTrue(r["significance"]["label_check"]["ok"])
+        self.assertIn("daily", r["significance"]["families"])
+        self.assertEqual(r["side"], "R" if o["spot"] < pdh else "S")
+        text = lvl.report(r)
+        for part in ("IS IT A LEVEL", "PRICE ACTION", "SMART MONEY", "FLOW", "OPTIONS", "MOMENTUM", "ODDS", "THE PLAN", "LEAN"):
+            self.assertIn(part, text)
+        self.assertIn(r["lean"]["lean"], ("breakout", "breakdown", "rejection (reversal down)", "bounce (reversal up)", "mixed"))
+
+
+def fixture_days():
+    """The recorded NIFTY 5m bars (4 Sep - 19 Oct 2026) as {date: [bars]}."""
+    with open(os.path.join(FIX, "b0c6cc16a1656cec71d8.json")) as fh:
+        raw = json.load(fh)
+    by = {}
+    for b in N._bars(raw):
+        if N.OPEN <= b["t"].time() < N.CLOSE:
+            by.setdefault(b["t"].date(), []).append({k: b[k] for k in "tohlc"})
+    return by
+
+
+class FakeChart:
+    """Stands in for tvbridge.mjs: a chart with some user drawings, ids, and the state file."""
+
+    def __init__(self, user=()):
+        self.ids, self.n, self.wrong = list(user), 0, False
+
+    def __call__(self, req, timeout=180):
+        if self.wrong:
+            return [{"stop": "not the Claude layout on NSE:NIFTY", "where": {"path": "/chart/other/"}}]
+        if req["action"] == "status":
+            return [{"status": "ok", "where": {}}]
+        ev, state = [], {"ids": list(req.get("remove", [])), "hash": None}
+        for i in req.get("remove", []):
+            if i in self.ids:
+                self.ids.remove(i)
+                ev.append({"removed": i})
+            state["ids"].remove(i)
+        for _ in (req.get("shapes", []) if req["action"] == "sync" else []):
+            self.n += 1
+            self.ids.append("S%d" % self.n)
+            state["ids"].append("S%d" % self.n)
+            ev.append({"created": "S%d" % self.n})
+        with open(req["state"], "w") as fh:
+            json.dump(state, fh)
+        return ev + [{"done": True, "count": len(state["ids"])}]
+
+
+LIQ_PREV = [(1030, 1035, 1025, 1030)] * 20 + [(1030, 1050, 1025, 1032)] + [(1030, 1035, 1025, 1030)] * 54   # PDH 1050
+
+
+class Liquidity(unittest.TestCase):
+    D0 = datetime.date(2026, 10, 21)
+
+    def day(self, rows):
+        days = {self.D0: ohlc(LIQ_PREV, day=self.D0)}
+        today = ohlc(rows)
+        ctx = sw.context(days, D, today, datr=40.0)
+        return ctx, today
+
+    def test_two_bar_sweep_of_pdh(self):
+        rows = [(1032, 1040, 1028, 1038), (1038, 1046, 1036, 1045), (1045, 1058, 1044, 1055),   # pierces 1050, closes above
+                (1055, 1057, 1040, 1042),                                                       # closes back below: the sweep
+                (1042, 1043, 1030, 1032), (1032, 1033, 1015, 1017), (1017, 1018, 1001, 1003)]
+        ctx, today = self.day(rows)
+        ev, pending = sw.scan(ctx, today)
+        kinds = [(e["kind"], e["side"], e["i"]) for e in ev]
+        self.assertIn(("pierce", "BSL", 2), kinds)
+        s = next(e for e in ev if e["kind"] == "sweep")
+        self.assertEqual((s["side"], s["i"], s["bars"], s["ext"]), ("BSL", 3, 2, 1058))
+        self.assertIn("PDH", s["zone"]["kinds"])
+        st = s["setup"]
+        self.assertEqual((st["dir"], st["option"], st["entry"], st["stop"], st["risk"], st["target"], st["widened"]),
+                         ("short", "PE", 1042, 1062, 20, 1002, True))              # 1058 + 2 = 1060 widened to the 20-pt floor
+        self.assertEqual(sw.outcome(today, s["i"], st)["why"], "target")
+        self.assertFalse([x for x in pending if x["zone"]["side"] == "BSL"])          # (the drop is now piercing PDL)
+        bsl, _ = sw.pools_at(ctx, today, len(today))
+        self.assertFalse(any("PDH" in z["kinds"] for z in bsl))                       # swept: gone for the session
+
+    def test_one_bar_wick_sweep(self):
+        ctx, today = self.day([(1032, 1040, 1028, 1038), (1038, 1046, 1036, 1045), (1045, 1058, 1040, 1044)])
+        s = [e for e in sw.scan(ctx, today)[0] if e["kind"] == "sweep"]
+        self.assertEqual([(e["i"], e["bars"], e["closes_beyond"]) for e in s], [(2, 1, 0)])
+
+    def test_held_break_is_accepted_not_swept(self):
+        rows = [(1032, 1040, 1028, 1038), (1038, 1046, 1036, 1045), (1045, 1058, 1044, 1055)] + [(1055, 1062, 1052, 1060)] * 6
+        ctx, today = self.day(rows)
+        ev, _ = sw.scan(ctx, today)
+        self.assertFalse([e for e in ev if e["kind"] == "sweep" and e["side"] == "BSL"])
+        acc = [e for e in ev if e["kind"] == "accepted"]
+        self.assertEqual([(e["side"], e["i"]) for e in acc][:1], [("BSL", 7)])         # 6 bars from the 09:25 pierce
+
+    def test_pending_says_what_confirms(self):
+        ctx, today = self.day([(1032, 1040, 1028, 1038), (1038, 1046, 1036, 1045), (1045, 1058, 1044, 1055)])
+        _, pending = sw.scan(ctx, today)
+        p = next(x for x in pending if x["zone"]["side"] == "BSL")
+        self.assertEqual((p["confirm_level"], p["deadline_i"], p["bars_left"]), (1050, 7, 5))
+
+    def test_stop_first_when_a_bar_touches_both(self):
+        today = ohlc([(100, 101, 99, 100), (100, 125, 75, 100)])
+        st = {"dir": "long", "entry": 100, "stop": 90, "risk": 10, "target_r": 2.0}
+        self.assertEqual(sw.outcome(today, 0, st)["why"], "stop")
+
+    def test_no_lookahead(self):
+        days = walk_days(30, seed=5)
+        ds = sorted(days)
+        for d in ds[-3:]:
+            prior = {x: days[x] for x in ds if x < d}
+            full, _ = sw.scan(sw.context(prior, d, days[d]), days[d])
+            for k in (12, 30, 55):
+                cut, _ = sw.scan(sw.context(prior, d, days[d][:k]), days[d][:k])
+                key = lambda e: (e["kind"], e["side"], e["i"], round(e["zone"]["lo"], 4), round(e["zone"]["hi"], 4))
+                self.assertEqual([key(e) for e in cut], [key(e) for e in full if e["i"] < k], (d, k))
+
+    def test_real_19_oct_pdh_sweep(self):
+        """The PDF's first example: PDH 23,149.85 swept at the open, the 09:20 bar closes back below."""
+        days = fixture_days()
+        d = datetime.date(2026, 10, 19)
+        prior = {x: v for x, v in days.items() if x < d}
+        today = days[d]
+        ev, _ = sw.scan(sw.context(prior, d, today), today)
+        s = next(e for e in ev if e["kind"] == "sweep" and e["side"] == "BSL")
+        self.assertEqual((s["t"], s["setup"]["entry"], s["setup"]["option"]), (at("09:20", d), 23106.55, "PE"))
+        self.assertIn("PDH", s["zone"]["kinds"])
+        self.assertAlmostEqual(s["zone"]["lo"], 23149.85, places=2)
+
+    def test_read_report_and_watch_messages(self):
+        days = fixture_days()
+        d = datetime.date(2026, 10, 19)
+        prior = {x: v for x, v in days.items() if x < d}
+        today = [b for b in days[d] if b["t"] + datetime.timedelta(minutes=5) <= at("09:27", d)]
+        o, _ = liq.read({"day": d, "now": at("09:27", d), "prior": prior, "today": today, "dh": None,
+                         "offline": "test", "live": False}, CFG)
+        txt = liq.report(o)
+        self.assertIn("BUY-SIDE SWEEP of 23,150 (PDH", txt)
+        self.assertIn("SETUP NOW (the 09:20 sweep", txt)
+        self.assertIn("outside your entry window", txt)
+        self.assertIn("No edge", txt)
+        seen = set()
+        msgs = liq.new_events(o, seen)
+        self.assertTrue(any("SWEEP confirmed" in t for t, _, _ in msgs))
+        self.assertEqual(liq.new_events(o, seen), [])                                  # each rings once
+
+    def test_watch_on_a_fake_clock(self):
+        """watch prints the map on its first closed bar, then rings the 09:20 PDH sweep once, and stops at --until."""
+        import argparse
+        import contextlib
+        import io
+        days = fixture_days()
+        d = datetime.date(2026, 10, 19)
+        prior = {x: v for x, v in days.items() if x < d}
+        clock = [at(t, d) for t in ("09:16", "09:21", "09:22", "09:26", "09:31", "09:36", "09:41")]
+        fake_load = lambda now, live: {"day": d, "now": now, "prior": prior, "dh": None, "offline": None, "live": live,
+                                       "today": [b for b in days[d] if b["t"] + datetime.timedelta(minutes=5) <= now]}
+        rang, out = [], io.StringIO()
+        with mock.patch.object(liq.N, "now_ist", side_effect=clock), mock.patch.object(liq.time, "sleep"), \
+                mock.patch.object(liq, "load", side_effect=fake_load), \
+                mock.patch.object(liq.N, "notify", side_effect=lambda t, m, c=None: rang.append(t)), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(liq.watch(argparse.Namespace(until="09:40", every=60, draw=False), CFG), 0)
+        text = out.getvalue()
+        self.assertIn("NIFTY liquidity, Mon 19 Oct 2026", text)                       # the first read (09:15 bar)
+        self.assertEqual(rang.count("NIFTY buy-side SWEEP confirmed"), 1)
+        self.assertIn("stopped (time)", text)
+
+    def test_weekend_maps_the_next_session(self):
+        days = fixture_days()
+        with mock.patch.object(liq.N, "Dhan", side_effect=N.DhanError("offline")), \
+                mock.patch.object(liq, "cached_history", return_value=days):
+            d = liq.load(datetime.datetime(2026, 10, 18, 10, 0), False)                 # a Sunday
+        self.assertEqual((d["day"], d["today"], max(d["prior"])), (datetime.date(2026, 10, 19), [], datetime.date(2026, 10, 16)))
+        ctx = sw.context(d["prior"], d["day"], [])
+        week = [b for x in d["prior"] if datetime.date(2026, 10, 12) <= x <= datetime.date(2026, 10, 16) for b in d["prior"][x]]
+        self.assertEqual(ctx["pwh"], max(b["h"] for b in week))                         # the week of 12-16 Oct, not 5-9 Oct
+
+    def read_1019(self, hhmm="09:27"):
+        days = fixture_days()
+        d = datetime.date(2026, 10, 19)
+        prior = {x: v for x, v in days.items() if x < d}
+        today = [b for b in days[d] if b["t"] + datetime.timedelta(minutes=5) <= at(hhmm, d)]
+        dd = {"day": d, "now": at(hhmm, d), "prior": prior, "today": today, "dh": None, "offline": "test", "live": False}
+        return liq.read(dd, CFG)[0], dd
+
+    def test_rings_only_for_tradeable_sweeps(self):
+        o, _ = self.read_1019()
+        msgs = liq.new_events(o, set())
+        self.assertTrue(any(ring and "SWEEP" in t for t, _, ring in msgs))
+        self.assertFalse(any(ring for t, _, ring in msgs if t.startswith("NIFTY took")))   # pierces: log only
+
+    def test_draw_spec_is_stable_and_complete(self):
+        o, _ = self.read_1019()
+        sp = liq.TV.spec(o)
+        self.assertEqual(liq.TV.digest(sp), liq.TV.digest(liq.TV.spec(o)))
+        texts = [s.get("text", "") for s in sp]
+        self.assertTrue(any(t.startswith("BSL swept 09:20 (PDH") for t in texts), texts)
+        self.assertTrue(any(s["shape"] in ("horizontal_ray", "rectangle") and t.startswith(("BSL ", "SSL "))
+                            for s, t in zip(sp, texts)))
+        trade = {"side": "PE", "name": "NIFTY 20 OCT 23100 PE", "lots": 1, "entry_time": "2026-10-19 09:26:00",
+                 "spot_entry": 23106.55, "spot_stop": 23190.61, "spot_target": 22938.42, "setup": "sweep"}
+        pos = [s for s in liq.TV.spec(o, [trade]) if s["shape"] == "short_position"]
+        self.assertEqual(pos[0]["overrides"]["stopLevel"], round((23190.61 - 23106.55) / 0.05))
+
+    def test_sync_redraws_only_its_own_shapes(self):
+        o, _ = self.read_1019()
+        chart = FakeChart(user=["USER1"])
+        with mock.patch.object(liq.TV, "bridge", chart):
+            r1 = liq.TV.sync(o)
+            n = r1["ids"]
+            self.assertTrue(r1["drawn"] and n > 3)
+            self.assertTrue(liq.TV.sync(o).get("skipped"))                       # nothing changed: no redraw
+            r3 = liq.TV.sync(o, force=True)
+            self.assertEqual((r3["removed"], r3["created"]), (n, n))
+            self.assertEqual(len(chart.ids), n + 1)
+            liq.TV.remove()
+            self.assertEqual(chart.ids, ["USER1"])                               # the user's drawing is untouched
+            chart.wrong = True
+            r = liq.TV.sync(o, force=True)
+            self.assertFalse(r["drawn"])
+            self.assertIn("not the Claude layout", r["why"])
+            self.assertEqual(chart.ids, ["USER1"])
+
+    def test_entry_refuses_without_a_setup_or_with_an_open_position(self):
+        o, dd = self.read_1019("11:00")                                          # the 09:20 setup has expired
+        with mock.patch.object(liq, "load", return_value=dd), mock.patch.object(liq.N, "now_ist", return_value=at("11:00", dd["day"])):
+            with self.assertRaisesRegex(N.NiftyError, "no sweep setup right now"):
+                liq.cmd_entry(CFG)
+        o, dd = self.read_1019()
+        led = {"cash": 200000, "positions": [{"name": "NIFTY 20 OCT 23000 CE"}], "trades": []}
+        with mock.patch.object(liq, "load", return_value=dd), mock.patch.object(liq.N, "load_ledger", return_value=led), \
+                mock.patch.object(liq.N, "now_ist", return_value=at("09:27", dd["day"])):
+            with self.assertRaisesRegex(N.NiftyError, "already open"):
+                liq.cmd_entry(CFG)
+
+    def test_entry_hands_off_to_exit_budget_and_risk(self):
+        """liquidity entry -> exit.plan(stop spot) -> size -> check, on the 19 Oct 09:20 PDH sweep."""
+        o, dd = self.read_1019()
+        fake = mock.Mock()
+        fake.price_contract.return_value = (
+            {"expiry": "2026-10-20", "strike": 23100, "side": "PE", "security_id": 99001,
+             "name": "NIFTY 20 OCT 23100 PE", "lot_size": 65, "strike_choice": "ATM"},
+            {"entry": 120.0, "ltp": 119.5, "bid": 119.0, "ask": 120.0, "iv": 14.0, "delta": -0.5, "source": "test"})
+        shutil.rmtree(HOME, ignore_errors=True)
+        with mock.patch.object(liq, "load", return_value=dd), mock.patch.dict(sys.modules, {"entry": fake}), \
+                mock.patch.object(liq.N, "now_ist", return_value=at("09:27", dd["day"])):
+            out = liq.cmd_entry(CFG)
+        self.assertIn("--stop spot --spot-stop 23190.61 --target-r 2", out)
+        self.assertIn("outside your entry window", out)
+        rec = N.read_json("entry.json")
+        self.assertEqual((rec["setup"], rec["side"], rec["spot"], rec["spot_stop"]), ("sweep", "PE", 23106.55, 23190.61))
+        pl = exitp.plan(rec, CFG, stop="spot", spot_stop=rec["spot_stop"], target_r=2)
+        self.assertEqual((pl["stop_on"], pl["spot_stop"], pl["rr"]), ("spot", 23190.61, 2.0))
+        plan_rec = dict(rec, plan=pl)
+        order, _, _ = size.size(plan_rec, CFG, {"cash": 200000, "positions": [], "trades": []}, dd["day"])
+        self.assertGreaterEqual(order["lots"], 1)
+        verdict, blocks, _, _ = check.check(order, CFG, {"cash": 200000, "positions": [], "trades": []}, at("09:27", dd["day"]))
+        self.assertEqual(verdict, "BLOCK")
+        self.assertTrue(any("no entries before 09:30" in b for b in blocks), blocks)
+
+    def test_sweepday_pieces(self):
+        sd = load("trader-liquidity", "sweepday")
+        p = sd.plist_dict()
+        self.assertEqual(p["ProgramArguments"][:2], ["/opt/homebrew/bin/python3", "-u"])
+        self.assertEqual([(x["Weekday"], x["Hour"], x["Minute"]) for x in p["StartCalendarInterval"]],
+                         [(w, 9, 0) for w in range(1, 6)])
+        rang = []
+        with mock.patch.object(sd.N, "notify", side_effect=lambda t, m, c=None: rang.append(t)):
+            once = sd.Once(CFG)
+            once.bad("tv", "TV down", "x")
+            once.bad("tv", "TV down", "x")
+            once.good("tv")
+            once.bad("tv", "TV down", "x")
+        self.assertEqual(rang, ["TV down", "TV down"])                          # once per outage
+        with mock.patch.object(sd.N, "credentials", return_value=("1", "t")), \
+                mock.patch.object(sd.N, "token_expiry", return_value=datetime.datetime(2026, 10, 19, 8, 0)), \
+                mock.patch.object(sd.N, "now_ist", return_value=at("09:00", datetime.date(2026, 10, 19))):
+            ok, why = sd.token_state()
+        self.assertFalse(ok)
+        self.assertIn("token --set", why)
+        with mock.patch.object(sd.N, "now_ist", return_value=datetime.datetime(2026, 10, 18, 9, 0)):   # a Sunday
+            self.assertEqual(sd.run(mock.Mock(until="15:30", every=60)), 0)
+
+    def test_replay_expiry_and_fixed_strike_bars(self):
+        self.assertEqual(N.replay_expiry(datetime.date(2026, 10, 22)), (datetime.date(2026, 10, 27), 1))
+        self.assertEqual(N.replay_expiry(datetime.date(2026, 10, 27)), (datetime.date(2026, 11, 3), 2))   # rolls on expiry day
+        self.assertEqual(N.replay_expiry(datetime.date(2026, 10, 27), False), (datetime.date(2026, 10, 27), 1))
+        t0 = at("09:15", datetime.date(2026, 10, 22))
+        atm_k = [22600, 22600, 22650, 22700]                                  # ATM drifts up over four bars
+
+        def fake_rolling(dh, side, off, d0, d1, code=1, *a, **k):
+            return [{"t": t0 + datetime.timedelta(minutes=5 * i), "o": 1, "h": 2, "l": 0.5, "c": 100 + 10 * i - off,
+                     "k": atm_k[i] + 50 * off, "spot": 0, "iv": 12} for i in range(4)]
+        with mock.patch.object(N, "rolling", side_effect=fake_rolling):
+            b = N.rolling_strike_bars(None, "CE", 22600, datetime.date(2026, 10, 22))
+        self.assertEqual([x["c"] for x in b], [100, 110, 121, 132])            # offsets 0, 0, -1, -2 for the same strike
+        self.assertEqual([(x["o"], x["h"], x["l"]) for x in b[1:]], [(100, 110, 100), (110, 121, 110), (121, 132, 121)])
+        with mock.patch.object(N, "rolling_strike_bars", return_value=["r"]) as r, \
+                mock.patch.object(N, "option_bars", return_value=["o"]) as o:
+            self.assertEqual(N.contract_bars(None, {"side": "CE", "strike": 22600, "rolling": {"code": 1}}, D), ["r"])
+            self.assertEqual(N.contract_bars(None, {"security_id": 5}, D), ["o"])
+        self.assertEqual(r.call_args[0][1:], ("CE", 22600, D, 1))
+
+    def test_rolling_falls_back_to_one_day_requests(self):
+        """Dhan refuses multi-day rollingoption ranges with DH-905: fetch the requested days one by one."""
+        d0 = datetime.date(2026, 10, 22)
+        calls = []
+
+        class FakeDhan:
+            fixtures = None
+
+            def post(self, path, body):
+                f, t = datetime.date.fromisoformat(body["fromDate"]), datetime.date.fromisoformat(body["toDate"])
+                calls.append((f, t))
+                if (t - f).days > 1:
+                    raise N.DhanError("Dhan could not serve /charts/rollingoption: bad values (DH-905).")
+                ts = [int(datetime.datetime.combine(x, N.OPEN).replace(tzinfo=N.IST).timestamp()) for x in (f, t)]
+                return {"data": {"ce": {"timestamp": ts, "open": [1, 1], "high": [2, 2], "low": [0, 0], "close": [9, 8],
+                                        "iv": [10, 10], "spot": [0, 0], "strike": [22600, 22600]}}}
+        shutil.rmtree(HOME, ignore_errors=True)
+        with mock.patch.object(N, "now_ist", return_value=at("02:00", datetime.date(2026, 10, 30))), \
+                mock.patch.object(N.time, "sleep"):
+            b = N.rolling(FakeDhan(), "CE", 0, d0, d0, 1)
+            again = N.rolling(FakeDhan(), "CE", 0, d0, d0, 1)
+        self.assertEqual([(x["t"], x["c"]) for x in b], [(at("09:15", d0), 9)])   # only 22 Oct, not the next day's bar
+        self.assertEqual(again, b)
+        self.assertIn((d0, d0 + datetime.timedelta(days=1)), calls)
+        self.assertEqual(sum(1 for f, t in calls if (t - f).days == 1), 1)     # the day is cached after one request
+
+    def test_replay_contract_prices_an_expired_week(self):
+        bar = at("09:35", datetime.date(2026, 10, 22))
+        sig = {"time": bar + datetime.timedelta(minutes=5), "bar": bar, "spot": 22626.55, "side": "CE", "interval": 5}
+        with mock.patch.object(liq.N, "expiries", return_value=[datetime.date(2026, 11, 3)]), \
+                mock.patch.object(liq.N, "rolling_strike_bars", return_value=[{"t": bar, "c": 151.25, "iv": 13.1}]):
+            c, p = liq.replay_contract(None, CFG, sig, mock.Mock())
+        self.assertEqual((c["expiry"], c["strike"], c["rolling"], c["name"]), ("2026-10-27", 22650, {"code": 1}, "NIFTY 27 OCT 22650 CE"))
+        self.assertEqual((p["entry"], p["delta"]), (151.25, 0.5))
+        self.assertTrue(c["security_id"].startswith("ROLLING-"))
+
+    def test_cli_replay_from_cache_without_dhan(self):
+        shutil.rmtree(HOME, ignore_errors=True)
+        rows = [[b["t"].isoformat(), b["o"], b["h"], b["l"], b["c"]] for d in sorted(fixture_days()) for b in fixture_days()[d]]
+        N.write_json("cache/history-5m.json", {"checked": "2026-10-19", "bars": rows})
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "skills", "trader-liquidity", "liquidity.py"),
+                            "--now", "2026-10-19 09:30"], capture_output=True, text=True, env=dict(os.environ))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("BUY-SIDE SWEEP of 23,150", p.stdout)
+        self.assertTrue(os.path.exists(os.path.join(HOME, "liquidity.json")))
+
+
+class Pipeline(unittest.TestCase):
+    """The whole chain on the recorded Oct 22 session, as the skills run it."""
+
+    def run_skill(self, skill, script, *args, ok=(0,)):
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "skills", skill, script)] + list(args),
+                           capture_output=True, text=True, env=dict(os.environ))
+        self.assertIn(p.returncode, ok, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+    def test_replay_chain(self):
+        shutil.rmtree(HOME, ignore_errors=True)
+        os.makedirs(HOME)
+        out = self.run_skill("trader-entry", "entry.py", "check", "--now", "2026-10-22 11:00", "--write")
+        self.assertIn("TRIGGERED CE", out)
+        self.assertIn("NIFTY 27 OCT 22750 CE", out)
+        self.run_skill("trader-exit", "exit.py")
+        out = self.run_skill("trader-budget", "size.py")
+        self.assertIn("PAPER BUY 1 lot", out)
+        out = self.run_skill("trader-broker", "paper.py", "buy", "--yes", "yes", ok=(1,))
+        self.assertIn("no risk verdict", out)
+        self.assertIn("PASS", self.run_skill("trader-risk", "check.py"))
+        out = self.run_skill("trader-broker", "paper.py", "buy", ok=(1,))
+        self.assertIn("needs the user's yes", out)
+        out = self.run_skill("trader-broker", "paper.py", "buy", "--yes", "yes, paper buy it")
+        self.assertIn("PAPER FILLED", out)
+        out = self.run_skill("trader-broker", "paper.py", "manage", "--now", "2026-10-22 15:25")
+        self.assertIn("STOP NIFTY 27 OCT 22750 CE", out)
+        with open(os.path.join(HOME, "ledger-replay.json")) as fh:
+            led = json.load(fh)
+        self.assertEqual(len(led["trades"]), 1)
+        self.assertEqual(led["trades"][0]["approved"]["words"], "yes, paper buy it")
+        self.assertFalse(os.path.exists(os.path.join(HOME, "ledger.json")))   # the real paper account is untouched
+        self.assertIn("BLOCK", self.run_skill("trader-risk", "check.py", ok=(2,)))
+
+    def test_playbook_replay(self):
+        """Oct 19 2026 (an expiry day): Setup A PE at 09:30, NIFTY touches the spot stop at 09:35, win-gate shuts the day."""
+        shutil.rmtree(HOME, ignore_errors=True)
+        os.makedirs(HOME)
+        out = self.run_skill("trader-entry", "entry.py", "check", "--setup", "pdh", "--now", "2026-10-19 09:36", "--write")
+        self.assertIn("TRIGGERED Setup A (breakout) PE", out)
+        self.assertIn("NIFTY 27 OCT 23000 PE", out)
+        out = self.run_skill("trader-exit", "exit.py")
+        self.assertIn("NIFTY touches 23,039.05", out)
+        self.assertIn("flat by 14:00", out)
+        self.assertIn("playbook lots", self.run_skill("trader-budget", "size.py"))
+        self.assertIn("PASS", self.run_skill("trader-risk", "check.py"))
+        self.assertIn("Setup A", self.run_skill("trader-broker", "paper.py", "ticket"))
+        self.run_skill("trader-broker", "paper.py", "buy", "--yes", "yes")
+        out = self.run_skill("trader-broker", "paper.py", "manage", "--now", "2026-10-19 14:05")
+        self.assertIn("09:35 STOP NIFTY 27 OCT 23000 PE", out)
+        self.assertIn("(-1.03R)", out)
+        out = self.run_skill("trader-entry", "entry.py", "check", "--setup", "pdh", "--now", "2026-10-19 11:00")
+        self.assertIn("win-gate", out)
+        self.assertIn("win-gate", self.run_skill("trader-risk", "check.py", ok=(2,)))
+
+    def test_live_manage_settles_from_bars(self):
+        """A live paper position nobody watched: manage finds the stop in the bars it missed."""
+        shutil.rmtree(HOME, ignore_errors=True)
+        os.makedirs(HOME)
+        order, _, _ = size.size(plan_rec(mode="live"), CFG, ledger(), D)
+        pos = paper._fill_record(order, 162.6, at("10:25"), "yes", CFG, {"at": "2026-10-22 10:25:00"})
+        led = ledger()
+        led["cash"] -= 162.6 * 65 + pos["entry_charges"]
+        led["positions"].append(pos)
+        N.save_ledger(led)
+        out = self.run_skill("trader-broker", "paper.py", "manage")
+        self.assertIn("STOP NIFTY 27 OCT 22750 CE", out)
+        with open(os.path.join(HOME, "ledger.json")) as fh:
+            led = json.load(fh)
+        self.assertEqual((len(led["positions"]), led["trades"][0]["exit_time"]), (0, "2026-10-22 11:50:00"))
+
+
+if __name__ == "__main__":
+    unittest.main()

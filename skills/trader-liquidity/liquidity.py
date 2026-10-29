@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""NIFTY liquidity map and liquidity-sweep finder. Standard library only, read-only data.
+
+Where the stops rest (buy-side liquidity above, sell-side below), which pools today has
+swept or taken, any sweep in progress, and the trade a confirmed sweep offers (short / PE
+after a buy-side sweep, long / CE after a sell-side one). Rules in sweep.py.
+
+    python3 liquidity.py                            # now (completed 5m bars only)
+    python3 liquidity.py --now "2026-10-19 09:30"   # replay a session (cached history, no option chain)
+    python3 liquidity.py --chart                    # also an HTML chart
+    python3 liquidity.py --json
+    python3 liquidity.py scan --days 10             # every sweep of the last 10 cached sessions, with results
+    python3 liquidity.py watch [--draw] [--every 60]          # ring on tradeable sweeps (and draw each bar)
+    python3 liquidity.py draw [--remove]                      # draw the read on the TradingView Claude layout
+    python3 liquidity.py entry                                # hand a live setup to /trader-exit (writes entry.json)
+
+It describes; it does not trade. The rule's frozen backtest found no edge (research/sweep-backtest.md).
+"""
+
+import argparse
+import datetime
+import json
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "trader-analysis"), os.path.join(HERE, "..", "..", "lib")]
+import niftyopt as N  # noqa: E402
+import sweep as S  # noqa: E402
+import tvdraw as TV  # noqa: E402
+
+STEP = S.STEP
+ACTIVE_BARS = 3          # a setup is "now" if its sweep confirmed within the last 3 bars and it is still open
+# research/sweep_backtest.py, run 2026-10-30 (pre-registered in research/SWEEP-PLAN.md)
+BACKTEST = {"run": "2026-10-30", "test": "Mar 2024 - Aug 2025", "test_r": -0.097, "test_t": -2.2, "test_n": 873,
+            "pdf": "Sep 2025 - Oct 2026", "pdf_r": -0.159, "pdf_t": -3.0, "pdf_n": 719, "daily_r": -0.117,
+            "verdict": "fails"}
+
+
+class LiquidityError(N.NiftyError):
+    pass
+
+
+# ------------------------------------------------------------------ data
+
+def cached_history():
+    """The trader-analysis 5m history cache as {date: [bars]}, without asking Dhan."""
+    c = N.read_json("cache/history-5m.json")
+    if not c:
+        raise LiquidityError("no cached history yet: run /trader-analysis once with a valid Dhan token")
+    by = {}
+    for t, o, h, l, c_ in c["bars"]:
+        t = datetime.datetime.fromisoformat(t)
+        if N.OPEN <= t.time() < N.CLOSE:
+            by.setdefault(t.date(), []).append({"t": t, "o": o, "h": h, "l": l, "c": c_})
+    return {d: v for d, v in sorted(by.items()) if len(v) >= 60}
+
+
+def load(now, live):
+    """Prior sessions, today's completed bars, and a Dhan client (None when offline)."""
+    day = now.date()
+    dh, offline = None, None
+    try:
+        dh = N.Dhan()
+        hist = N.history_5m(dh)
+    except N.NiftyError as e:
+        if live:
+            raise
+        offline = str(e)
+        hist = cached_history()
+    allb = []
+    if day in hist:                                   # a cached session: replay it without Dhan
+        allb = hist[day]
+    elif N.trading_day(day)[0] and now.time() >= N.OPEN:
+        if dh is None:
+            raise LiquidityError("%s is not in the cached history (last %s) and Dhan is unavailable: %s" % (
+                day, max(hist), offline))
+        allb = [b for b in N.index_bars(dh, day, day, 5) if N.OPEN <= b["t"].time() < N.CLOSE]
+    today = [b for b in allb if b["t"] + STEP <= now]
+    if not today and not N.trading_day(day)[0]:      # a weekend or holiday: map the next session
+        day = N.next_trading_day(day)
+    prior = {d: v for d, v in hist.items() if d < day}
+    if len(prior) < 15:
+        raise LiquidityError("not enough history before %s" % day)
+    return {"day": day, "now": now, "prior": prior, "today": today, "dh": dh, "offline": offline, "live": live}
+
+
+# ------------------------------------------------------------------ the read
+
+def zone_out(z, close, datr):
+    near = z["lo"] if z["side"] == "BSL" else z["hi"]
+    return {"side": z["side"], "lo": round(z["lo"], 2), "hi": round(z["hi"], 2), "labels": z["labels"],
+            "kinds": z["kinds"], "strength": z["strength"], "tier": z["tier"], "daily": z["daily"],
+            "dist": round(near - close, 2), "dist_atr": round((near - close) / datr, 2)}
+
+
+def event_out(e, bars, datr):
+    up = e["side"] == "BSL"
+    z = e["zone"]
+    o = {"kind": e["kind"], "side": e["side"], "bar": N.stamp(e["t"]), "at": e["t"].strftime("%H:%M"),
+         "pierced_at": e["pierce_t"].strftime("%H:%M"), "zone": zone_out(z, bars[-1]["c"], datr),
+         "extreme": round(e["ext"], 2), "depth": round(e["depth"], 2), "close": round(e["close"], 2),
+         "edge": round(z["lo"] if up else z["hi"], 2)}
+    if e["kind"] == "sweep":
+        o["bars"], o["closes_beyond"] = e["bars"], e["closes_beyond"]
+        st = dict(e["setup"])
+        if "none" not in st:
+            oc = S.outcome(bars, e["i"], st)
+            st["result"] = {"why": oc["why"], "exit": round(oc["exit"], 2), "R": round(oc["R"], 2),
+                            "at": bars[oc["i"]]["t"].strftime("%H:%M")}
+        o["setup"] = st
+        o["i"] = e["i"]
+    return o
+
+
+def contract(dh, cfg, day, opt_side, at_spot):
+    """The CE / PE an entry would buy at that spot (expiry and strike as /trader-entry picks them)."""
+    exp = N.pick_expiry(N.expiries(dh), day, cfg["roll_on_expiry_day"])
+    ch = N.chain(dh, exp)
+    k = N.pick_strike(at_spot, opt_side, cfg["strike"])
+    row = (ch["rows"].get(float(k)) or {}).get(opt_side)
+    if not row:
+        return None
+    return {"name": N.contract_name(exp, k, opt_side), "strike": k, "expiry": exp.isoformat(),
+            "ask": row.get("ask") or row.get("ltp"), "ltp": row.get("ltp"), "iv": row.get("iv"), "delta": row.get("delta")}
+
+
+def read(d, cfg):
+    day, today, prior = d["day"], d["today"], d["prior"]
+    datr = S.atr_for(prior, day)
+    if not datr:
+        raise LiquidityError("no daily ATR for %s" % day)
+    ctx = S.context(prior, day, today, datr)
+    events, pending = S.scan(ctx, today) if today else ([], [])
+    close = today[-1]["c"] if today else ctx["pdc"]
+    bsl, ssl = S.pools_at(ctx, today, len(today))
+    o = {"as_of": N.stamp(d["now"]), "session": day.isoformat(), "mode": "live" if d["live"] else "replay",
+         "offline": d["offline"], "pre_open": not today, "last_bar": N.stamp(today[-1]["t"]) if today else None,
+         "close": round(close, 2), "datr": round(datr, 2), "tol": round(ctx["tol"], 2),
+         "prev": {"day": ctx["prev_day"].isoformat(), "h": ctx["pdh"], "l": ctx["pdl"], "c": ctx["pdc"]},
+         "bsl": [zone_out(z, close, datr) for z in bsl[:6]], "ssl": [zone_out(z, close, datr) for z in ssl[:6]],
+         "events": [event_out(e, today, datr) for e in events], "pending": [], "now": None,
+         "window": [cfg["no_entries_before"], cfg["no_entries_after"]], "backtest": BACKTEST}
+    for x in pending:
+        z = x["zone"]
+        up = z["side"] == "BSL"
+        o["pending"].append({"side": z["side"], "zone": zone_out(z, close, datr), "since": x["since"].strftime("%H:%M"),
+                             "extreme": round(x["ext"], 2), "confirm_close": "below" if up else "above",
+                             "confirm_level": round(x["confirm_level"], 2), "bars_left": x["bars_left"],
+                             "deadline": (today[x["deadline_i"]]["t"] if x["deadline_i"] < len(today) else
+                                          today[-1]["t"] + STEP * (x["deadline_i"] - len(today) + 1)).strftime("%H:%M")})
+    live_setups = [e for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"]
+                   and e["setup"]["result"]["why"] == "open" and e["i"] >= len(today) - ACTIVE_BARS]
+    if live_setups:
+        e = live_setups[-1]
+        st = e["setup"]
+        now = {"sweep_at": e["at"], "side": e["side"], "setup": st, "price": round(close, 2)}
+        if d["live"] and d["dh"]:
+            try:
+                c = contract(d["dh"], cfg, day, st["option"], close)
+            except N.NiftyError as ex:
+                c = {"error": str(ex)}
+            now["contract"] = c
+            if c and c.get("delta"):
+                lot = N.lot_size(cfg, d["dh"])
+                now["rupees_risk_per_lot"] = round(abs(c["delta"]) * st["risk"] * lot, 2)
+                now["lot"] = lot
+        o["now"] = now
+    return o, {"ctx": ctx, "today": today, "events": events}
+
+
+# ------------------------------------------------------------------ report
+
+def n0(x):
+    return "{:,.0f}".format(x)
+
+
+def zone_text(z):
+    rng = n0(z["lo"]) if abs(z["hi"] - z["lo"]) < 0.5 else "%s-%s" % (n0(z["lo"]), n0(z["hi"]))
+    return rng, ", ".join(z["labels"][:4]) + (" +%d more" % (len(z["labels"]) - 4) if len(z["labels"]) > 4 else "")
+
+
+def report(o):
+    L = []
+    head = "NIFTY liquidity, %s" % datetime.date.fromisoformat(o["session"]).strftime("%a %d %b %Y")
+    if o["pre_open"]:
+        L.append(head + ": before the session (pools from %s's close %s)" % (o["prev"]["day"], N.num(o["close"])))
+    else:
+        L.append(head + ", as of %s IST: the %s bar closed %s" % (
+            o["as_of"][11:16], o["last_bar"][11:16], N.num(o["close"])))
+    L.append("daily ATR %s pts, zone tolerance %s pts%s" % (n0(o["datr"]), N.num(o["tol"], 1),
+             "  [replay from cached bars: %s]" % o["offline"].split(".")[0] if o["offline"] else ""))
+    for side, name, key in (("BSL", "BUY-SIDE LIQUIDITY above (shorts' stops, breakout buy orders)", "bsl"),
+                            ("SSL", "SELL-SIDE LIQUIDITY below (longs' stops, breakdown sell orders)", "ssl")):
+        L += ["", name]
+        if not o[key]:
+            L.append("  none untaken within 2 ATR")
+        for z in o[key][:5]:
+            rng, lab = zone_text(z)
+            L.append("  %-13s %-6s %+5s pts (%+.2f ATR)  %s" % (rng, z["tier"], n0(z["dist"]), z["dist_atr"], lab))
+    L += ["", "TODAY'S SWEEPS AND BREAKS"]
+    shown = [e for e in o["events"] if e["kind"] != "pierce"]
+    if not shown:
+        L.append("  none yet" if not o["pre_open"] else "  the session has not started")
+    for e in shown:
+        rng, lab = zone_text(e["zone"])
+        what = "buy-side" if e["side"] == "BSL" else "sell-side"
+        if e["kind"] == "accepted":
+            L.append("  %s  %s pool %s (%s) taken by the %s bar, and the break held: no close back %s %s in 6 bars" % (
+                e["at"], what, rng, lab, e["pierced_at"], "below" if e["side"] == "BSL" else "above", n0(e["edge"])))
+            continue
+        back = "closed back %s %s" % ("below" if e["side"] == "BSL" else "above", n0(e["edge"]))
+        how = ("the %s bar traded %s pts beyond it and %s" % (e["at"], N.num(e["depth"], 1), back) if e["bars"] == 1 else
+               "the %s bar traded beyond it (%s pts at most), the %s bar %s, %d bar%s later" % (
+                   e["pierced_at"], N.num(e["depth"], 1), e["at"], back, e["bars"] - 1, "" if e["bars"] == 2 else "s"))
+        L.append("  %s  %s SWEEP of %s (%s): %s" % (e["at"], what.upper(), rng, lab, how))
+        st = e["setup"]
+        if "none" in st:
+            L.append("         no setup: %s" % st["none"])
+            continue
+        r = st["result"]
+        res = {"target": "target hit on the %s bar (%+.1fR)" % (r["at"], r["R"]),
+               "stop": "stopped on the %s bar (%+.1fR)" % (r["at"], r["R"]),
+               "time": "flat at the %s close (%+.1fR)" % (r["at"], r["R"]), "open": "open, %+.1fR now" % r["R"]}[r["why"]]
+        L.append("         %s / %s: entry %s, stop %s (%s pts%s), target %s (2R) -> %s" % (
+            st["dir"], st["option"], N.num(st["entry"]), N.num(st["stop"]), n0(st["risk"]),
+            ", widened to the floor" if st["widened"] else "", N.num(st["target"]), res))
+    if o["pending"]:
+        L += ["", "IN PROGRESS (pierced, not yet resolved)"]
+        for p in o["pending"]:
+            rng, lab = zone_text(p["zone"])
+            L.append("  %s %s (%s) pierced by the %s bar, %s %s so far. A 5m close %s %s by the %s bar confirms the sweep; "
+                     "otherwise the break holds." % ("buy-side" if p["side"] == "BSL" else "sell-side", rng, lab, p["since"],
+                                                     "high" if p["side"] == "BSL" else "low", N.num(p["extreme"]),
+                                                     p["confirm_close"], N.num(p["confirm_level"]), p["deadline"]))
+    if o["now"]:
+        n = o["now"]
+        st = n["setup"]
+        L += ["", "SETUP NOW (the %s sweep, still open)" % n["sweep_at"],
+              "  %s NIFTY: entry %s, stop %s (%s pts), target %s. Price %s." % (
+                  st["dir"], N.num(st["entry"]), N.num(st["stop"]), n0(st["risk"]), N.num(st["target"]), N.num(n["price"]))]
+        c = n.get("contract")
+        if c and not c.get("error"):
+            L.append("  the %s an entry would buy: %s, ask %s, delta %s%s" % (
+                st["option"], c["name"], N.num(c["ask"]) if c.get("ask") else "-",
+                "%.2f" % c["delta"] if c.get("delta") is not None else "-",
+                ", about ₹%s risk per lot at the stop" % n0(n["rupees_risk_per_lot"]) if n.get("rupees_risk_per_lot") else ""))
+        elif c:
+            L.append("  option chain unavailable: %s" % c["error"])
+        a, b = o["window"]
+        if not a <= o["as_of"][11:16] < b:
+            L.append("  outside your entry window %s-%s: /trader-risk would block it" % (a, b))
+    bt = o["backtest"]
+    L += ["", "Honesty: the sweep rule was frozen and backtested on spot (%s): out of sample (%s) %+.3fR a trade after "
+          "costs, t %.1f, %d trades; in the PDF's own period %+.3fR. No edge: this is a map of where stops rest and what "
+          "price did there, not a signal. Paper only; not advice." % (bt["run"], bt["test"], bt["test_r"], bt["test_t"],
+                                                                     bt["test_n"], bt["pdf_r"])]
+    return "\n".join(L)
+
+
+# ------------------------------------------------------------------ chart
+
+def chart(o, frames, prev_tail, path):
+    """SVG candles (the prior session's last hour + today) with pools as bands and each sweep's plan as boxes."""
+    today = frames["today"]
+    bars = prev_tail + today
+    if not bars:
+        return None
+    W, H, padl, padr, padt, padb = 1180, 640, 70, 300, 30, 40
+    lo, hi = min(b["l"] for b in bars), max(b["h"] for b in bars)
+    zs = [z for z in o["bsl"][:3] + o["ssl"][:3] if abs(z["dist_atr"]) <= 0.8]
+    for z in zs:
+        lo, hi = min(lo, z["lo"]), max(hi, z["hi"])
+    for e in o["events"]:
+        if e["kind"] == "sweep" and "none" not in e["setup"]:
+            lo, hi = min(lo, e["setup"]["stop"], e["setup"]["target"]), max(hi, e["setup"]["stop"], e["setup"]["target"])
+    span = (hi - lo) or 1
+    lo, hi = lo - span * 0.04, hi + span * 0.04
+    n = len(bars)
+    cw = (W - padl - padr) / max(n, 1)
+    y = lambda p: padt + (hi - p) / (hi - lo) * (H - padt - padb)
+    x = lambda i: padl + (i + 0.5) * cw
+    idx = {b["t"]: i for i, b in enumerate(bars)}
+    s = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" font-family="-apple-system,Segoe UI,sans-serif" '
+         'font-size="11" role="img" aria-label="NIFTY 5-minute chart with liquidity pools and sweeps">' % (W, H),
+         '<rect width="100%" height="100%" fill="var(--bg)"/>']
+    labels = []
+    for z in zs:
+        col = "var(--bsl)" if z["side"] == "BSL" else "var(--ssl)"
+        top, bot = y(z["hi"]) - 2, y(z["lo"]) + 2
+        s.append('<rect x="%d" y="%.1f" width="%d" height="%.1f" fill="%s" opacity="0.22"/>' % (
+            padl, top, W - padl - padr, max(4, bot - top), col))
+        rng, lab = zone_text(z)
+        labels.append((y((z["lo"] + z["hi"]) / 2) + 4, col, "%s %s  %s" % (z["side"], rng, lab)[:52]))
+    at = {b["t"].strftime("%H:%M"): idx[b["t"]] for b in today}
+    sweeps = [e for e in o["events"] if e["kind"] == "sweep" and e["at"] in at]
+    boxed = [e for e in sweeps if "none" not in e["setup"]][-3:]       # plan boxes for the last 3 only
+    for n, e in enumerate(sweeps):
+        i, ip = at[e["at"]], at.get(e["pierced_at"], at[e["at"]])
+        if e in boxed:
+            st = e["setup"]
+            x0, x1 = x(i) + cw / 2, max(x(at.get(st["result"]["at"], len(bars) - 1)) + cw / 2, x(i) + cw * 3)
+            for a, b_, col in ((st["entry"], st["target"], "var(--ssl)"), (st["entry"], st["stop"], "var(--bsl)")):
+                s.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" opacity="0.18"/>' % (
+                    x0, y(max(a, b_)), x1 - x0, abs(y(a) - y(b_)), col))
+        s.append('<circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="var(--mark)" stroke-width="2"/>' % (
+            x(ip), y(e["extreme"]), max(7, cw * 1.2)))
+        off = (-12 - 12 * (n % 2)) if e["side"] == "BSL" else (20 + 12 * (n % 2))
+        s.append('<text x="%.1f" y="%.1f" fill="var(--fg)" text-anchor="middle" font-weight="600">%s %s</text>' % (
+            x(ip), y(e["extreme"]) + off, e["side"], e["at"]))
+    labels.sort(key=lambda t: t[0])
+    last_y = -1e9
+    for yy, col, text in labels:
+        yy = max(yy, last_y + 13)
+        last_y = yy
+        s.append('<text x="%d" y="%.1f" fill="%s">%s</text>' % (W - padr + 8, yy, col, text.replace("&", "&amp;")))
+    for i, b in enumerate(bars):
+        col = "var(--up)" if b["c"] >= b["o"] else "var(--down)"
+        s.append('<line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f" stroke="%s"/>' % (x(i), x(i), y(b["h"]), y(b["l"]), col))
+        top, bot = max(b["o"], b["c"]), min(b["o"], b["c"])
+        s.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s"/>' % (
+            x(i) - cw * 0.35, y(top), cw * 0.7, max(1, y(bot) - y(top)), col))
+        if i % 12 == 0:
+            s.append('<text x="%.1f" y="%d" fill="var(--muted)" text-anchor="middle">%s</text>' % (
+                x(i), H - 14, b["t"].strftime("%d %b %H:%M" if i == 0 else "%H:%M")))
+    if prev_tail and today:
+        xs = x(len(prev_tail)) - cw / 2
+        s.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" stroke="var(--muted)" stroke-dasharray="3 3"/>' % (xs, xs, padt, H - padb))
+    for k in range(5):
+        p = lo + (hi - lo) * k / 4
+        s.append('<text x="%d" y="%.1f" fill="var(--muted)" text-anchor="end">%s</text>' % (padl - 6, y(p) + 4, n0(p)))
+    s.append("</svg>")
+    css = (":root{--bg:#ffffff;--fg:#1d2433;--muted:#6b7280;--up:#0f9d58;--down:#d93025;--bsl:#d93025;--ssl:#0f9d58;--mark:#e8a317}"
+           "@media (prefers-color-scheme:dark){:root{--bg:#121417;--fg:#e6e8eb;--muted:#9aa1ab;--up:#34c27a;--down:#ff6b5e;"
+           "--bsl:#ff6b5e;--ssl:#34c27a;--mark:#f5b942}}"
+           "body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font-family:-apple-system,Segoe UI,sans-serif}"
+           "pre{white-space:pre-wrap;font-size:12px;line-height:1.45}svg{width:100%;height:auto}")
+    page = ('<!doctype html><html><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>NIFTY Liquidity</title>'
+            "<style>" + css + "</style></head><body><h3>NIFTY 50, 5-minute, liquidity as of " + o["as_of"] + " IST</h3>"
+            '<p style="color:var(--muted)">red bands: buy-side liquidity above; green bands: sell-side below; '
+            "circles: confirmed sweeps, with the plan's target (green) and stop (red) boxes</p>" + "\n".join(s) +
+            "<pre>" + report(o).replace("&", "&amp;").replace("<", "&lt;") + "</pre></body></html>")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(page)
+    return path
+
+
+# ------------------------------------------------------------------ scan and watch
+
+def scan_days(n_days, end=None):
+    """Every confirmed sweep in the last `n_days` cached sessions (up to `end`), with the rule's result."""
+    hist = cached_history()
+    ds = [d for d in sorted(hist) if end is None or d <= end][-n_days:]
+    rows = []
+    for d in ds:
+        prior = {x: v for x, v in hist.items() if x < d}
+        datr = S.atr_for(prior, d)
+        if not datr or len(prior) < 15:
+            continue
+        ctx = S.context(prior, d, hist[d], datr)
+        ev, _ = S.scan(ctx, hist[d])
+        for e in ev:
+            if e["kind"] == "sweep":
+                rows.append((d, event_out(e, hist[d], datr)))
+    return rows, ds[-1] if ds else max(hist)
+
+
+def scan_report(rows, last, n_days):
+    L = ["Confirmed liquidity sweeps, last %d cached sessions (through %s), as the frozen rule trades them:" % (n_days, last), ""]
+    tally = {}
+    for d, e in rows:
+        rng, lab = zone_text(e["zone"])
+        st = e["setup"]
+        if "none" in st:
+            res = "no setup (%s)" % st["none"]
+        else:
+            r = st["result"]
+            res = "%s %+.1fR" % (r["why"], r["R"])
+            tally[r["why"]] = tally.get(r["why"], 0) + 1
+        labs = e["zone"]["labels"]
+        lab = ", ".join(labs[:3]) + (" +%d more" % (len(labs) - 3) if len(labs) > 3 else "")
+        L.append("%s %s  %s %-11s %s -> %s" % (d.strftime("%a %d %b"), e["at"], e["side"], rng, lab, res))
+    if not rows:
+        L.append("none")
+    L += ["", "results (each sweep on its own, overlapping): %s" % (", ".join("%s %d" % kv for kv in sorted(tally.items())) or "-")]
+    return "\n".join(L)
+
+
+def new_events(o, seen):
+    """(title, message, ring) for events not yet in `seen` (updated in place). Rings only for a
+    confirmed sweep with a setup and a held break of a strong pool; the rest is for the log."""
+    out = []
+    for e in o["events"]:
+        key = (e["kind"], e["side"], e["bar"], e["zone"]["lo"], e["zone"]["hi"])
+        if key in seen:
+            continue
+        seen.add(key)
+        rng, lab = zone_text(e["zone"])
+        what = "buy-side" if e["side"] == "BSL" else "sell-side"
+        if e["kind"] == "pierce":
+            out.append(("NIFTY took %s liquidity" % what, "%s %s (%s): watch for a 5m close %s %s within 6 bars (sweep) "
+                        "or not (break)" % (e["at"], rng, lab, "below" if e["side"] == "BSL" else "above", n0(e["edge"])),
+                        False))
+        elif e["kind"] == "sweep":
+            st = e["setup"]
+            plan = ("no setup: " + st["none"]) if "none" in st else "%s / %s: entry %s, stop %s, target %s" % (
+                st["dir"], st["option"], N.num(st["entry"]), N.num(st["stop"]), N.num(st["target"]))
+            out.append(("NIFTY %s SWEEP confirmed" % what, "%s %s (%s) swept and closed back. %s" % (e["at"], rng, lab, plan),
+                        "none" not in st))
+        else:
+            out.append(("NIFTY %s break held" % what, "%s %s (%s): no close back in 6 bars, the liquidity was taken" % (
+                e["at"], rng, lab), e["zone"]["tier"] == "strong"))
+    return out
+
+
+def watch(a, cfg):
+    until = min(N.parse_hhmm(a.until), N.CLOSE)
+    seen, last_bar, first = set(), None, True
+    print("watching NIFTY liquidity until %s IST (rings on tradeable sweeps and held breaks of strong pools%s)" % (
+        until.strftime("%H:%M"), "; drawing on TradingView" if a.draw else ""), flush=True)
+    while True:
+        now = N.now_ist()
+        if now.time() >= until or not N.trading_day(now.date())[0]:
+            print("%s IST  stopped (%s)" % (N.clock(now), "time" if N.trading_day(now.date())[0] else "market closed"), flush=True)
+            return 0
+        if now < datetime.datetime.combine(now.date(), N.OPEN) + STEP:
+            time.sleep(a.every)
+            continue
+        d = load(now, True)
+        if d["today"] and d["today"][-1]["t"] != last_bar:
+            last_bar = d["today"][-1]["t"]
+            o, _ = read(d, cfg)
+            N.write_json("liquidity.json", o)
+            msgs = new_events(o, seen)
+            if a.draw:
+                draw_quietly(o, cfg)
+            if first:
+                print(report(o), flush=True)
+                first = False
+            else:
+                for title, msg, ring in msgs:
+                    print("%s IST  %s %s: %s" % (N.clock(now), ">>>" if ring else "   ", title, msg), flush=True)
+                    if ring:
+                        N.notify(title, msg, cfg)
+                nb = o["bsl"][0] if o["bsl"] else None
+                ns = o["ssl"][0] if o["ssl"] else None
+                print("%s IST  the %s bar closed %s; nearest BSL %s, SSL %s" % (
+                    N.clock(now), N.clock(last_bar), N.num(o["close"]), zone_text(nb)[0] if nb else "-",
+                    zone_text(ns)[0] if ns else "-"), flush=True)
+        time.sleep(a.every)
+
+
+# ------------------------------------------------------------------ TradingView and the order chain
+
+def trades_today(cfg, day, replay=False):
+    """Today's paper positions and trades that came from a sweep setup (for the chart)."""
+    led = N.load_ledger(cfg, replay)
+    return [x for x in led["positions"] + led["trades"]
+            if x.get("setup") == "sweep" and (x.get("entry_time") or "")[:10] == day]
+
+
+def draw_quietly(o, cfg, replay=False):
+    """Draw the read; a TradingView problem is printed, never raised (the watch carries on)."""
+    try:
+        r = TV.sync(o, trades_today(cfg, o["session"], replay))
+        if not r.get("drawn"):
+            print("   TradingView: not drawn, %s" % r["why"], flush=True)
+        return r
+    except N.NiftyError as e:
+        print("   TradingView: %s" % e, flush=True)
+        return None
+
+
+def cmd_entry(cfg):
+    """A live setup -> entry.json in /trader-entry's format (setup 'sweep'), priced at the live ask,
+    and the exact commands for exit, budget, risk and the paper ticket."""
+    now = N.now_ist()
+    d = load(now, True)
+    o, _ = read(d, cfg)
+    return make_entry(d, o, cfg, now, False)
+
+
+def replay_contract(dh, cfg, sig, E):
+    """The contract a past entry would have bought, priced at its 5-min close at the sweep bar: from the
+    live chain while that expiry is still listed, else from Dhan's expired-options data."""
+    day = sig["bar"].date()
+    exp, code = N.replay_expiry(day, cfg["roll_on_expiry_day"])
+    if exp in N.expiries(dh):
+        return E.price_contract(dh, cfg, sig, sig["time"], True, cfg["strike"])
+    side = sig["side"]
+    strike = N.pick_strike(sig["spot"], side, cfg["strike"])
+    at = [b for b in N.rolling_strike_bars(dh, side, strike, day, code) if b["t"] == sig["bar"]]
+    if not at:
+        raise LiquidityError("no expired-option bar for %s at %s" % (N.contract_name(exp, strike, side), N.clock(sig["bar"])))
+    contract = {"expiry": exp.isoformat(), "strike": strike, "side": side,
+                "security_id": "ROLLING-%s-%g%s" % (exp.isoformat(), strike, side),
+                "name": N.contract_name(exp, strike, side), "lot_size": N.lot_size(cfg, dh),
+                "strike_choice": cfg["strike"], "rolling": {"code": code}}
+    prem = {"entry": at[0]["c"], "ltp": at[0]["c"], "bid": None, "ask": None, "iv": at[0]["iv"],
+            "delta": 0.5 if cfg["strike"] == "ATM" else None,
+            "source": "replay: expired-option 5-min close (Dhan rolling data), no spread"}
+    return contract, prem
+
+
+def make_entry(d, o, cfg, now, replay):
+    """entry.json for the read's live setup. replay: priced at the option's 5-min close at the sweep
+    bar (sweepday.py replay), else at the live ask."""
+    if not o["now"]:
+        raise LiquidityError("no sweep setup right now: a setup is live for %d bars after its sweep confirms, "
+                             "while neither its stop nor target has been hit" % ACTIVE_BARS)
+    led = N.load_ledger(cfg, replay)
+    if led["positions"]:
+        raise LiquidityError("a paper position is already open (%s): the rule was tested one trade at a time"
+                             % ", ".join(p["name"] for p in led["positions"]))
+    sys.path.insert(0, os.path.join(HERE, "..", "trader-entry"))
+    import entry as E
+    n = o["now"]
+    st = n["setup"]
+    ev = next(e for e in o["events"] if e["kind"] == "sweep" and e["at"] == n["sweep_at"] and e["side"] == n["side"])
+    bar = datetime.datetime.fromisoformat(ev["bar"])
+    sig = {"time": bar + STEP, "bar": bar, "spot": st["entry"], "side": st["option"], "interval": 5}
+    if replay:
+        contract, prem = replay_contract(d["dh"], cfg, sig, E)
+    else:
+        contract, prem = E.price_contract(d["dh"], cfg, sig, now, False, cfg["strike"])
+    rec = {"day": o["session"], "time": N.stamp(bar + STEP), "bar": N.stamp(bar), "setup": "sweep",
+           "side": st["option"], "spot": st["entry"], "level": ev["edge"], "or": None, "interval": 5,
+           "contract": contract, "premium": prem, "mode": "replay" if replay else "live", "written_at": N.stamp(now),
+           "spot_stop": st["stop"], "spot_target": st["target"],
+           "sweep": {"side": ev["side"], "at": ev["at"], "zone": ev["zone"]["labels"], "extreme": ev["extreme"]}}
+    N.write_json("entry.json", rec)
+    sk = os.path.normpath(os.path.join(HERE, ".."))
+    lines = ["saved %s: %s at %s %s%s" % (N.path("entry.json"), contract["name"],
+                                         ("its expired-option 5-min close (replay, no spread)" if contract.get("rolling") else
+                                          "its 5-min close (replay, no spread)") if replay else "the ask", N.num(prem["entry"]),
+                                               ", delta %.2f" % prem["delta"] if prem.get("delta") is not None else ""),
+             "the %s sweep: %s NIFTY from %s, stop %s, target %s (2R)" % (
+                 ev["at"], st["dir"], N.num(st["entry"]), N.num(st["stop"]), N.num(st["target"])),
+             "next, in order (each one checks the last):",
+             "  python3 %s/trader-exit/exit.py --stop spot --spot-stop %.2f --target-r 2" % (sk, st["stop"]),
+             "  python3 %s/trader-budget/size.py" % sk,
+             "  python3 %s/trader-risk/check.py" % sk,
+             "  python3 %s/trader-broker/paper.py ticket" % sk,
+             "then, only after the user's yes: paper.py buy --yes \"<their words>\", and paper.py manage --watch"]
+    a_, b_ = cfg["no_entries_before"], cfg["no_entries_after"]
+    if not a_ <= now.strftime("%H:%M") <= b_:
+        lines.append("note: it is outside your entry window %s-%s, so /trader-risk will block it" % (a_, b_))
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ main
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="NIFTY liquidity map and sweep finder")
+    ap.add_argument("cmd", nargs="?", default="read", choices=("read", "scan", "watch", "draw", "entry"))
+    ap.add_argument("--now", help="replay a session at this IST time (cached history; no option chain)")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--chart", action="store_true", help="also write an HTML chart")
+    ap.add_argument("--days", type=int, default=10, help="scan: how many cached sessions")
+    ap.add_argument("--every", type=int, default=60, help="watch: seconds between checks")
+    ap.add_argument("--until", default="15:30", help="watch: stop at this IST time")
+    ap.add_argument("--draw", action="store_true", help="watch: also draw on TradingView after each bar")
+    ap.add_argument("--remove", action="store_true", help="draw: remove this tool's drawings instead")
+    a = ap.parse_args(argv)
+    try:
+        cfg = N.config()
+        if a.cmd == "watch":
+            if a.now:
+                raise LiquidityError("watch is live only; use --now without watch for a replay")
+            return watch(a, cfg)
+        if a.cmd == "entry":
+            if a.now:
+                raise LiquidityError("entry is live only: it prices the option at the live ask")
+            print(cmd_entry(cfg))
+            return 0
+        if a.cmd == "draw" and a.remove:
+            r = TV.remove()
+            print("removed %d drawings from the TradingView Claude layout" % r.get("removed", 0) if r.get("drawn")
+                  else "not removed: %s" % r["why"])
+            return 0 if r.get("drawn") else 1
+        if a.cmd == "scan":
+            end = N.now_ist(a.now).date() if a.now else None
+            rows, last = scan_days(a.days, end)
+            print(json.dumps([dict(e, day=d.isoformat()) for d, e in rows], indent=2, default=str) if a.json
+                  else scan_report(rows, last, a.days))
+            return 0
+        now = N.now_ist(a.now)
+        d = load(now, not a.now)
+        o, frames = read(d, cfg)
+    except N.NiftyError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+    N.write_json("liquidity.json", o)
+    if a.cmd == "draw":
+        try:
+            r = TV.sync(o, trades_today(cfg, o["session"]), force=True)
+        except N.NiftyError as e:
+            print("error: %s" % e, file=sys.stderr)
+            return 1
+        print("drew %d shapes on the TradingView Claude layout" % r["ids"] if r.get("drawn")
+              else "not drawn: %s" % r["why"])
+        return 0 if r.get("drawn") else 1
+    print(json.dumps(o, indent=2, default=str) if a.json else report(o))
+    if a.chart:
+        prev = d["prior"][max(d["prior"])][-12:]
+        p = chart(o, frames, prev, N.path("charts/liquidity-%s.html" % now.strftime("%Y%m%d-%H%M")))
+        print("\nchart: %s" % p)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

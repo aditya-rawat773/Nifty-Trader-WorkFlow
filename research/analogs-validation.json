@@ -1,0 +1,199 @@
+{
+  "library": 13238,
+  "test": 4905,
+  "skill": 0.022840682846565374,
+  "by_type": {
+    "R DH": {
+      "n": 574,
+      "skill": 0.0589
+    },
+    "R ORH": {
+      "n": 159,
+      "skill": 0.0092
+    },
+    "R PDH": {
+      "n": 184,
+      "skill": 0.0038
+    },
+    "R R100": {
+      "n": 612,
+      "skill": 0.0272
+    },
+    "R SWH": {
+      "n": 916,
+      "skill": 0.0104
+    },
+    "S DL": {
+      "n": 613,
+      "skill": 0.0125
+    },
+    "S ORL": {
+      "n": 180,
+      "skill": -0.0151
+    },
+    "S PDL": {
+      "n": 136,
+      "skill": 0.0214
+    },
+    "S S100": {
+      "n": 582,
+      "skill": 0.0447
+    },
+    "S SWL": {
+      "n": 949,
+      "skill": 0.0202
+    }
+  },
+  "base_rates_P1": {
+    "R PDH": {
+      "n": 427,
+      "hold": 0.091,
+      "fail": 0.155,
+      "reject": 0.213,
+      "unresolved": 0.541
+    },
+    "R DH": {
+      "n": 1453,
+      "hold": 0.112,
+      "fail": 0.173,
+      "reject": 0.165,
+      "unresolved": 0.55
+    },
+    "R ORH": {
+      "n": 455,
+      "hold": 0.123,
+      "fail": 0.134,
+      "reject": 0.235,
+      "unresolved": 0.508
+    },
+    "R SWH": {
+      "n": 2616,
+      "hold": 0.119,
+      "fail": 0.148,
+      "reject": 0.195,
+      "unresolved": 0.537
+    },
+    "R R100": {
+      "n": 1612,
+      "hold": 0.143,
+      "fail": 0.212,
+      "reject": 0.239,
+      "unresolved": 0.406
+    },
+    "S PDL": {
+      "n": 450,
+      "hold": 0.151,
+      "fail": 0.191,
+      "reject": 0.204,
+      "unresolved": 0.453
+    },
+    "S DL": {
+      "n": 1497,
+      "hold": 0.142,
+      "fail": 0.178,
+      "reject": 0.193,
+      "unresolved": 0.488
+    },
+    "S ORL": {
+      "n": 521,
+      "hold": 0.155,
+      "fail": 0.179,
+      "reject": 0.171,
+      "unresolved": 0.495
+    },
+    "S SWL": {
+      "n": 2609,
+      "hold": 0.14,
+      "fail": 0.164,
+      "reject": 0.164,
+      "unresolved": 0.532
+    },
+    "S S100": {
+      "n": 1598,
+      "hold": 0.19,
+      "fail": 0.196,
+      "reject": 0.215,
+      "unresolved": 0.399
+    }
+  },
+  "test_rates": {
+    "R PDH": {
+      "n": 184,
+      "hold": 0.087,
+      "fail": 0.207,
+      "reject": 0.179,
+      "unresolved": 0.527
+    },
+    "R DH": {
+      "n": 574,
+      "hold": 0.063,
+      "fail": 0.141,
+      "reject": 0.146,
+      "unresolved": 0.65
+    },
+    "R ORH": {
+      "n": 159,
+      "hold": 0.101,
+      "fail": 0.119,
+      "reject": 0.283,
+      "unresolved": 0.497
+    },
+    "R SWH": {
+      "n": 916,
+      "hold": 0.111,
+      "fail": 0.17,
+      "reject": 0.188,
+      "unresolved": 0.531
+    },
+    "R R100": {
+      "n": 612,
+      "hold": 0.124,
+      "fail": 0.144,
+      "reject": 0.193,
+      "unresolved": 0.539
+    },
+    "S PDL": {
+      "n": 136,
+      "hold": 0.147,
+      "fail": 0.132,
+      "reject": 0.176,
+      "unresolved": 0.544
+    },
+    "S DL": {
+      "n": 613,
+      "hold": 0.108,
+      "fail": 0.171,
+      "reject": 0.135,
+      "unresolved": 0.586
+    },
+    "S ORL": {
+      "n": 180,
+      "hold": 0.15,
+      "fail": 0.15,
+      "reject": 0.272,
+      "unresolved": 0.428
+    },
+    "S SWL": {
+      "n": 949,
+      "hold": 0.115,
+      "fail": 0.159,
+      "reject": 0.142,
+      "unresolved": 0.584
+    },
+    "S S100": {
+      "n": 582,
+      "hold": 0.117,
+      "fail": 0.174,
+      "reject": 0.146,
+      "unresolved": 0.564
+    }
+  },
+  "seconds": 20.0,
+  "display": "knn",
+  "bootstrap": {
+    "sessions": 158,
+    "p2.5": 0.0091,
+    "p97.5": 0.0372,
+    "share_above_0": 1.0
+  }
+}
