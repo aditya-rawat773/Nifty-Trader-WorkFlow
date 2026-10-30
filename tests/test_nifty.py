@@ -967,6 +967,32 @@ class Liquidity(unittest.TestCase):
         self.assertFalse(any(s.get("text", "").startswith("SETUP") for s in with_trade))   # the filled trade replaces it
         self.assertEqual(sum(1 for s in with_trade if s["shape"] == "short_position"), 1)
 
+    def test_setups_stay_all_day_with_results(self):
+        """19 Oct at the close: every setup of the day is still drawn, each with what it did."""
+        o, _ = self.read_1019("15:30")
+        sp = liq.TV.spec(o)
+        pos = [s for s in sp if s["shape"] in ("long_position", "short_position")]
+        setups = [e for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"]]
+        self.assertGreaterEqual(len(setups), 2)
+        self.assertEqual(len(pos), len(setups))
+        texts = [s.get("text", "") for s in sp]
+        self.assertFalse(any(t.startswith("SETUP") for t in texts))          # none is enterable at the close
+        short = next(s for s in pos if s["shape"] == "short_position")
+        self.assertEqual(short["point"]["price"], 23106.55)
+        self.assertEqual(short["point2"]["time"], liq.TV.ts("2026-10-19", "12:20"))   # to the 12:15 candle's close
+        self.assertIn("SHORT (PE) setup, not taken: 09:20 sweep, entry 23,107 at 09:25, stop 23,191, target 22,938 "
+                      "-> target hit in the 12:15 candle (outside your 09:30-14:30 window)", texts)
+        first = next(t for t in texts if t.startswith("LONG (CE) setup, not taken: 09:15 sweep"))
+        self.assertIn("-> stop hit in the 09:25 candle", first)
+        trade = {"side": "PE", "name": "NIFTY 20 OCT 23100 PE", "lots": 1, "entry_time": "2026-10-19 09:26:00",
+                 "spot_entry": 23106.55, "spot_stop": 23190.61, "spot_target": 22938.42, "setup": "sweep"}
+        with_trade = liq.TV.spec(o, [trade])
+        self.assertFalse(any(s.get("text", "").startswith("SHORT (PE) setup") for s in with_trade))   # the trade's box instead
+        self.assertEqual(sum(1 for s in with_trade if s["shape"] in ("long_position", "short_position")), len(pos))
+        o, _ = self.read_1019("09:45")                       # neither hit yet: the box ends at the latest candle's close
+        short = next(s for s in liq.TV.spec(o) if s["shape"] == "short_position")
+        self.assertEqual(short["point2"]["time"], liq.TV.ts("2026-10-19", "09:45"))
+
     def test_sync_redraws_only_its_own_shapes(self):
         o, _ = self.read_1019()
         chart = FakeChart(user=["USER1"])

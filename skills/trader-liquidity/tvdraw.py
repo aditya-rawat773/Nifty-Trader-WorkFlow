@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Draw /trader-liquidity's read on the TradingView "Claude " layout. Standard library only.
 
-    spec(o, trades)  -> the shapes for a read: pools, today's sweeps and held breaks, paper trades, and the
+    spec(o, trades)  -> the shapes for a read: pools, today's sweeps and held breaks, paper trades, the
                         live cues: WATCH (a pool pierced: the close that would confirm, and by when) and
-                        SETUP (a sweep just confirmed: entry at that candle's close, stop, target)
+                        SETUP (a sweep just confirmed: entry at that candle's close, stop, target), and
+                        every earlier setup of the day, kept with its result (open, target, stopped, flat)
     sync(o, trades)  -> draw them, replacing only the shapes this tool drew before
     remove()         -> remove the shapes this tool drew
     snapshot(day, path) -> a picture of one session, rendered by TradingView; the view is put back
@@ -119,32 +120,51 @@ def spec(o, trades=()):
                                   "backgroundColor": "rgba(255,152,0,0.10)", "textColor": amber, "fontSize": 12,
                                   "bold": True, "horzLabelsAlign": "left", "vertLabelsAlign": "top" if up else "bottom"}})
     n = o.get("now")
-    if n:                                                     # a confirmed setup: where to enter, right now
-        st = n["setup"]
-        e_t = stamp_ts(n["bar"]) + 300                        # the confirming candle's close
-        taken = any(abs(stamp_ts(t["entry_time"]) - e_t) <= 900 and (t["side"] == "PE") == (st["dir"] == "short")
-                    for t in trades if t.get("entry_time"))
-        if not taken:
-            short = st["dir"] == "short"
-            out.append({"shape": "short_position" if short else "long_position",
-                        "point": {"time": e_t, "price": st["entry"]}, "point2": {"time": e_t + 1800, "price": st["entry"]},
-                        "overrides": {"profitLevel": round(abs(st["target"] - st["entry"]) / TICK),
-                                      "stopLevel": round(abs(st["entry"] - st["stop"]) / TICK), "showPriceLabels": False}})
-            at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
+    w = o.get("window")
+    upto = stamp_ts(o["last_bar"]) + 300 if o.get("last_bar") else ts(day, "15:15")   # the latest candle's close
+    for e in o["events"]:                                     # every setup today stays on the chart, with its result
+        st = e.get("setup") or {}
+        if e["kind"] != "sweep" or "none" in st:
+            continue
+        short = st["dir"] == "short"
+        e_t = stamp_ts(e["bar"]) + 300                        # the confirming candle's close
+        if any(abs(stamp_ts(t["entry_time"]) - e_t) <= 900 and (t["side"] == "PE") == short
+               for t in trades if t.get("entry_time")):
+            continue                                          # taken: the paper trade is drawn instead
+        res = st["result"]
+        live = bool(n) and n["bar"] == e["bar"] and n["side"] == e["side"]
+        x_t = {"open": upto, "time": ts(day, "15:15")}.get(res["why"]) or ts(day, res["at"]) + 300   # to stop / target
+        out.append({"shape": "short_position" if short else "long_position",
+                    "point": {"time": e_t, "price": st["entry"]},
+                    "point2": {"time": max(x_t, e_t + 600), "price": st["entry"]},
+                    "overrides": {"profitLevel": round(abs(st["target"] - st["entry"]) / TICK),
+                                  "stopLevel": round(abs(st["entry"] - st["stop"]) / TICK), "showPriceLabels": False}})
+        at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
+        outside = bool(w) and not w[0] <= at <= w[1]
+        if live:                                              # a confirmed setup: where to enter, right now
             text = "SETUP %s %s: enter at the %s candle's close %s (%s:00), stop %s, target %s" % (
-                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", n["sweep_at"], "{:,.0f}".format(st["entry"]),
+                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", e["at"], "{:,.0f}".format(st["entry"]),
                 at, "{:,.0f}".format(st["stop"]), "{:,.0f}".format(st["target"]))
-            w = o.get("window")
-            if w and not w[0] <= at <= w[1]:
+            if outside:
                 text += " (outside your %s-%s window: risk blocks it)" % (w[0], w[1])
-            out.append({"shape": "text", "point": {"time": e_t, "price": st["stop"]}, "text": text,
-                        "overrides": {"color": amber, "fontsize": 12, "bold": True, "fillBackground": True,
-                                      "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": amber}})
+            col = amber
+        else:                                                 # past its entry: what the setup did since
+            done = {"target": "target hit in the %s candle" % res["at"], "stop": "stop hit in the %s candle" % res["at"],
+                    "time": "flat 15:15", "open": "open"}[res["why"]]
+            text = "%s %s setup, not taken: %s sweep, entry %s at %s, stop %s, target %s -> %s" % (
+                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", e["at"], "{:,.0f}".format(st["entry"]), at,
+                "{:,.0f}".format(st["stop"]), "{:,.0f}".format(st["target"]), done)
+            if outside:
+                text += " (outside your %s-%s window)" % (w[0], w[1])
+            col = {"target": GREEN, "stop": RED}.get(res["why"], GREY)
+        out.append({"shape": "text", "point": {"time": e_t, "price": st["stop"]}, "text": text,
+                    "overrides": {"color": col, "fontsize": 12, "bold": True, "fillBackground": True,
+                                  "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}})
     for t in trades:
         if t.get("spot_entry") is None or t.get("spot_stop") is None or t.get("spot_target") is None:
             continue
         e_t = stamp_ts(t["entry_time"])
-        x_t = max(stamp_ts(t["exit_time"]) if t.get("exit_time") else ts(day, "15:15"), e_t + 600)
+        x_t = max(stamp_ts(t["exit_time"]) if t.get("exit_time") else upto, e_t + 600)
         long_ = t["side"] == "CE"
         out.append({"shape": "long_position" if long_ else "short_position",
                     "point": {"time": e_t, "price": t["spot_entry"]}, "point2": {"time": x_t, "price": t["spot_entry"]},

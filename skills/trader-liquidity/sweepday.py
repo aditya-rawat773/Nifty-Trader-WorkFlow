@@ -253,6 +253,7 @@ def _day(a):
     until = min(N.parse_hhmm(a.until), N.CLOSE)
     once = Once(cfg)
     seen, last_bar, preopen_drawn, last_o = set(), None, False, None
+    catch_up = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP   # started late: a restart, or the Mac woke
     log("sweep day started; watching until %s IST" % until.strftime("%H:%M"))
     while True:
         now = N.now_ist()
@@ -292,6 +293,13 @@ def _day(a):
                 o, _ = L.read(d, cfg)
                 last_o = o
                 N.write_json("liquidity.json", o)
+                if catch_up:                                     # log what came before, ring only a setup still live
+                    n = o["now"]
+                    old = [e for e in o["events"]
+                           if not (n and e["kind"] == "sweep" and e["bar"] == n["bar"] and e["side"] == n["side"])]
+                    for title, msg, _ in L.new_events(dict(o, events=old), seen):
+                        log("    (earlier today) %s: %s" % (title, msg))
+                    catch_up = False
                 for title, msg, ring in L.new_events(o, seen):
                     log("%s %s: %s" % (">>>" if ring else "   ", title, msg))
                     if ring:

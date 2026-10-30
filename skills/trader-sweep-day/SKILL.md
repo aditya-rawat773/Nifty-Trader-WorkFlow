@@ -30,7 +30,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 | --- | --- | --- |
 | 09:00 | 0. preflight: Dhan token, TradingView on the Claude layout | background job |
 | 09:00 | 1. pre-open liquidity map drawn on TradingView | background job |
-| 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, ring on tradeable sweeps and held breaks of strong pools. On the chart: an amber **WATCH** box while a pool is pierced (the close that would confirm, and by when), then a **SETUP** box when it confirms (enter at that candle's close; stop and 2R target drawn) | background job |
+| 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, ring on tradeable sweeps and held breaks of strong pools. On the chart: an amber **WATCH** box while a pool is pierced (the close that would confirm, and by when), then a **SETUP** box when it confirms (enter at that candle's close; stop and 2R target drawn). Each setup's box stays on the chart, ending at the candle that hits its stop or target (until then at the latest candle). After 3 candles its label shows the result instead (open, target, stopped, flat) | background job |
 | on a ring | 3. take the setup: entry → exit → budget → risk → ticket | Claude, this workflow |
 | on the user's yes | 4. paper fill, then manage to stop / target / 15:15 | Claude starts it; the job also settles exits each bar |
 | 15:30 | 5. end of day: summary file, session picture, one notification | background job |
@@ -39,6 +39,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 ## Stage 0–2: the background job (nothing for Claude to do unless asked)
 
 - It runs `python3 -u $LIQ/sweepday.py run` from `~/Library/LaunchAgents/com.dayt.trader-sweepday.plist` at 09:00 on weekdays. It exits at once on NSE holidays.
+- Started after the first candle (a restart, or the Mac woke late), it logs the day's earlier events as "(earlier today)" and rings only for a setup that is still live.
 - **Its log** is `~/dayT/trader/logs/sweepday.log`. **The latest read** is `~/dayT/trader/liquidity.json`.
 - **Problems are notified once and retried:**
   - an expired Dhan token (it keeps checking every 5 minutes, so a token set late still saves the day);
