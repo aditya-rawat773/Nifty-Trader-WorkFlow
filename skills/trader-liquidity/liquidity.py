@@ -34,6 +34,7 @@ import bias as B  # noqa: E402
 import strength as Q  # noqa: E402
 import trail as T  # noqa: E402
 import mtf as M  # noqa: E402
+import pyramid as P  # noqa: E402
 
 STEP = S.STEP
 ACTIVE_BARS = 3          # a setup is "now" if its sweep confirmed within the last 3 bars and it is still open
@@ -183,6 +184,49 @@ def restop(events, datr, floor_atr, floor_pts):
     return out
 
 
+def add_text(st):
+    """'add 1 at the 11:05 close 23,112 (round 23,100); next: a 5m close above 23,200 (round 23,200), add 2 of 2'."""
+    parts = ["add %d at the %s close %s (%s)" % (a["n"], a["at"], N.num(a["price"]), ", ".join(a["levels"]))
+             for a in st.get("adds") or []]
+    nx = st.get("add_next")
+    if nx:
+        parts.append("next: +1 lot on a 5m close %s %s (%s), add %d of %d, by %s%s" % (
+            nx["close"], n0(nx["price"]), nx["level"], nx["n"], nx["max"], nx["by"],
+            ", once the trade is +%gR" % nx["after_r"] if nx.get("after_r") else ""))
+    return "; ".join(parts)
+
+
+def attach_adds(o, today, ctx, cfg, follow):
+    """Each open-or-done setup's add candles (pyramid.py) into its setup: 'adds', 'add_next' (the level a
+    later close must cross, while the trade is open and has room) and 'add_rule'. Returns the add that
+    fired within the last ACTIVE_BARS bars of a setup still open (what to ring and take), or None."""
+    levels = P.keys(ctx)
+    cut = N.parse_hhmm(cfg["no_entries_after"])
+    mx, after = int(cfg.get("sweep_pyramid_max", 2)), float(cfg.get("sweep_pyramid_after_r", 0) or 0)
+    live = None
+    for e in o["events"]:
+        st = e.get("setup") or {}
+        if e["kind"] != "sweep" or "none" in st:
+            continue
+        oc = follow(today, e["i"], st)
+        got = P.adds(today, e["i"], st, oc["i"], oc["why"], levels, cut, mx, after)
+        st["adds"] = [dict(a, at=today[a["i"]]["t"].strftime("%H:%M"), bar=N.stamp(today[a["i"]]["t"]), max=mx)
+                      for a in got]
+        st["add_rule"] = P.text(cfg)
+        st["add_next"] = None
+        d_ = 1 if st["dir"] == "long" else -1
+        if oc["why"] == "open" and len(got) < mx and (today[-1]["t"] + 2 * STEP).time() <= cut:
+            px, name = P.next_level(today[-1]["c"], levels, d_)
+            st["add_next"] = {"price": px, "level": name, "n": len(got) + 1, "max": mx,
+                              "close": "above" if d_ > 0 else "below", "by": cfg["no_entries_after"], "after_r": after}
+        if oc["why"] == "open" and got and got[-1]["i"] >= len(today) - ACTIVE_BARS and not e.get("against"):
+            a = st["adds"][-1]
+            live = {"sweep_at": e["at"], "bar": e["bar"], "side": e["side"], "dir": st["dir"], "option": st["option"],
+                    "n": a["n"], "max": mx, "at": a["at"], "add_bar": a["bar"], "price": a["price"], "levels": a["levels"],
+                    "stop_now": st["result"].get("stop_now", st["stop"]), "entry": st["entry"]}
+    return live
+
+
 def read(d, cfg):
     day, today, prior = d["day"], d["today"], d["prior"]
     datr = S.atr_for(prior, day)
@@ -276,6 +320,7 @@ def read(d, cfg):
                              "confirm_level": round(x["confirm_level"], 2), "bars_left": x["bars_left"],
                              "deadline": (today[x["deadline_i"]]["t"] if x["deadline_i"] < len(today) else
                                           today[-1]["t"] + STEP * (x["deadline_i"] - len(today) + 1)).strftime("%H:%M")})
+    o["add_now"] = attach_adds(o, today, ctx, cfg, follow) if cfg.get("sweep_pyramid", "level") == "level" else None
     live_setups = [e for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"]
                    and e["setup"]["result"]["why"] == "open" and e["i"] >= len(today) - ACTIVE_BARS]
     if live_setups:
@@ -365,6 +410,14 @@ def report(o):
             "breakeven at %s (+1R), then %s" % (N.num(st["be_level"]), st["trail_text"])
             if trail else
             "target %s (2R)" % N.num(st["target"]), res))
+        if st.get("adds") or st.get("add_next"):
+            L.append("         adds: %s" % add_text(st))
+    if o.get("add_now"):
+        a = o["add_now"]
+        L += ["", "ADD NOW (the %s %s setup, still open)" % (a["sweep_at"], a["dir"]),
+              "  +1 lot %s, add %d of %d: the %s candle closed %s at %s, across %s. All lots ride the trade's stop, now %s." % (
+                  a["option"], a["n"], a["max"], a["at"], "above" if a["dir"] == "long" else "below", N.num(a["price"]),
+                  ", ".join(a["levels"]), N.num(a["stop_now"]))]
     if o["pending"]:
         L += ["", "IN PROGRESS (pierced, not yet resolved)"]
         for p in o["pending"]:
@@ -540,9 +593,17 @@ def scan_report(rows, last, n_days):
     return "\n".join(L)
 
 
+def without_add(e, a):
+    """The event without the live add `a` (o['add_now']), so a late start logs earlier adds and rings only that one."""
+    st = e.get("setup") or {}
+    if not a or not st.get("adds") or e["bar"] != a["bar"] or e["side"] != a["side"]:
+        return e
+    return dict(e, setup=dict(st, adds=[x for x in st["adds"] if x["n"] != a["n"]]))
+
+
 def new_events(o, seen):
     """(title, message, ring) for events not yet in `seen` (updated in place). Rings only for a
-    confirmed sweep with a setup and a held break of a strong pool; the rest is for the log."""
+    confirmed sweep with a setup, a held break of a strong pool and an add to a setup; the rest is for the log."""
     out = []
     for e in o["events"]:
         key = (e["kind"], e["side"], e["bar"], e["zone"]["lo"], e["zone"]["hi"])
@@ -567,6 +628,18 @@ def new_events(o, seen):
         else:
             out.append(("NIFTY %s break held" % what, "%s %s (%s): no close back in 6 bars, the liquidity was taken" % (
                 e["at"], rng, lab), e["zone"]["tier"] == "strong"))
+    for e in o["events"]:                                     # adds to a working setup (pyramid.py)
+        st = e.get("setup") or {}
+        for a in st.get("adds") or []:
+            key = ("add", e["side"], e["bar"], a["n"])
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(("NIFTY sweep trade: ADD 1 lot", "the %s %s setup: the %s candle closed %s %s, across %s. "
+                        "Add %d of %d, riding the trade's stop (now %s)." % (
+                            e["at"], st["dir"], a["at"], "above" if st["dir"] == "long" else "below", N.num(a["price"]),
+                            ", ".join(a["levels"]), a["n"], a["max"], N.num(st["result"].get("stop_now", st["stop"]))),
+                        True))
     return out
 
 
@@ -706,11 +779,89 @@ def make_entry(d, o, cfg, now, replay):
     return "\n".join(lines)
 
 
+def cmd_add(cfg):
+    """The live add (o['add_now']) -> entry.json for 1 more lot of the open sweep position, priced at the live ask."""
+    now = N.now_ist()
+    d = load(now, True)
+    o, _ = read(d, cfg)
+    return make_add(d, o, cfg, now, False)
+
+
+def held_for(led, a):
+    """The open paper sweep position that is this setup's trade: its signal is the setup's confirming close."""
+    sig = N.stamp(datetime.datetime.fromisoformat(a["bar"]) + STEP)
+    for p in led["positions"]:
+        if p.get("setup") == "sweep" and (p["side"] == "PE") == (a["dir"] == "short") and p.get("signal_time") == sig:
+            return p
+    return None
+
+
+def make_add(d, o, cfg, now, replay):
+    """entry.json for adding 1 lot (pyramid.py) to the open paper position of the setup in o['add_now']: the
+    position's own contract, priced at the live ask (replay: its 5-min close at the add candle), with the
+    trade's stop now as the spot stop, and 'add_to' so the broker merges it into that position."""
+    a = o.get("add_now")
+    if not a:
+        raise LiquidityError("no add right now: an add is live for %d bars after the 5m close that crossed a key "
+                             "level, while its setup is still open" % ACTIVE_BARS)
+    led = N.load_ledger(cfg, replay)
+    pos = held_for(led, a)
+    if not pos:
+        raise LiquidityError("no open paper position for the %s %s setup: an add goes on top of a trade you hold"
+                             % (a["sweep_at"], a["dir"]))
+    taken = pos.get("adds") or []
+    if any(x.get("trigger_bar") == a["add_bar"] for x in taken):
+        raise LiquidityError("the %s add is already in %s" % (a["at"], pos["pos_id"]))
+    if len(taken) >= a["max"]:
+        raise LiquidityError("%s already has %d adds, the most (sweep_pyramid_max %d)" % (pos["pos_id"], len(taken), a["max"]))
+    c = pos["contract"]
+    bar = datetime.datetime.fromisoformat(a["add_bar"])
+    if replay:
+        if c.get("rolling"):
+            bars = N.rolling_strike_bars(d["dh"], c["side"], c["strike"], bar.date(), c["rolling"]["code"])
+        else:
+            bars = N.option_bars(d["dh"], c["security_id"], bar.date(), 5)
+        at = [b for b in bars if b["t"] == bar]
+        if not at:
+            raise LiquidityError("no %s bar at %s" % (c["name"], N.clock(bar)))
+        prem = {"entry": at[0]["c"], "ltp": at[0]["c"], "bid": None, "ask": None, "iv": None,
+                "delta": 0.5 if cfg["strike"] == "ATM" else None, "source": "replay: option bar close at the add, no spread"}
+    else:
+        row = (N.chain(d["dh"], datetime.date.fromisoformat(c["expiry"]))["rows"].get(float(c["strike"])) or {}).get(c["side"])
+        if not row:
+            raise LiquidityError("the chain has no %s now" % c["name"])
+        prem = {"entry": row["ask"] or row["ltp"], "ltp": row["ltp"], "bid": row["bid"], "ask": row["ask"], "iv": row["iv"],
+                "delta": row["delta"], "theta": row["theta"], "source": "live chain: best ask at %s" % N.clock(now)}
+    rec = {"day": o["session"], "time": N.stamp(bar + STEP), "bar": N.stamp(bar), "setup": "sweep", "side": c["side"],
+           "spot": a["price"], "level": None, "or": None, "interval": 5, "contract": c, "premium": prem,
+           "mode": "replay" if replay else "live", "written_at": N.stamp(now), "spot_stop": a["stop_now"],
+           "spot_target": None, "add_to": pos["pos_id"],
+           "add": {"n": len(taken) + 1, "max": a["max"], "trigger_bar": a["add_bar"], "at": a["at"], "levels": a["levels"],
+                   "spot": a["price"], "setup_at": a["sweep_at"]}}
+    N.write_json("entry.json", rec)
+    sk = os.path.normpath(os.path.join(HERE, ".."))
+    st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and e["bar"] == a["bar"] and e["side"] == a["side"])
+    return "\n".join([
+        "saved %s: ADD 1 lot of %s to %s at %s %s" % (N.path("entry.json"), c["name"], pos["pos_id"],
+                                                     "its 5-min close (replay)" if replay else "the ask", N.num(prem["entry"])),
+        "add %d of %d: the %s candle closed %s %s, across %s; the trade's stop now NIFTY %s" % (
+            len(taken) + 1, a["max"], a["at"], "above" if a["dir"] == "long" else "below", N.num(a["price"]),
+            ", ".join(a["levels"]), N.num(a["stop_now"])),
+        "next, in order (each one checks the last):",
+        "  python3 %s/trader-exit/exit.py --stop spot --spot-stop %.2f --target-r 2%s" % (
+            sk, a["stop_now"], " " + " ".join(T.args(st)) if st.get("exit_model") == "trail" else ""),
+        "  python3 %s/trader-budget/size.py --lots 1" % sk,
+        "  python3 %s/trader-risk/check.py" % sk,
+        "  python3 %s/trader-broker/paper.py ticket" % sk,
+        "then, only after the user's yes: paper.py buy --yes \"<their words>\" (it joins %s: one position, one stop)"
+        % pos["pos_id"]])
+
+
 # ------------------------------------------------------------------ main
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="NIFTY liquidity map and sweep finder")
-    ap.add_argument("cmd", nargs="?", default="read", choices=("read", "scan", "watch", "draw", "entry"))
+    ap.add_argument("cmd", nargs="?", default="read", choices=("read", "scan", "watch", "draw", "entry", "add"))
     ap.add_argument("--now", help="replay a session at this IST time (cached history; no option chain)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--chart", action="store_true", help="also write an HTML chart")
@@ -730,6 +881,11 @@ def main(argv=None):
             if a.now:
                 raise LiquidityError("entry is live only: it prices the option at the live ask")
             print(cmd_entry(cfg))
+            return 0
+        if a.cmd == "add":
+            if a.now:
+                raise LiquidityError("add is live only: it prices the option at the live ask")
+            print(cmd_add(cfg))
             return 0
         if a.cmd == "draw" and a.remove:
             r = TV.remove()

@@ -35,6 +35,7 @@ python3 "${CLAUDE_SKILL_DIR}/size.py" rules max_loss_per_trade=3000 max_lots=4 s
 | cash | premium + charges <= paper cash (ledger.json) | ₹2,00,000 start |
 | lots | <= `max_lots` | 10 |
 | playbook | Setup A / B orders: <= `pdh_lots` | 1 |
+| sweep adds | a sweep entry or add while `sweep_pyramid` is on: <= `sweep_pyramid_lots` (1 lot + up to 2 adds of 1, as tested) | 1 |
 
 Other rules: `stop_pct` 30, `target_r` 2, `min_rr` 1.5, `strike` ATM,
 `spot_stop` orb-mid, `no_entries_before` 09:30, `no_entries_after` 14:30,

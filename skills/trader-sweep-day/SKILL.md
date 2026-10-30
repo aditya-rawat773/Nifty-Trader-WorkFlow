@@ -4,12 +4,14 @@ description: >-
   The NIFTY liquidity-sweep day, start to finish, as one workflow (paper only). A background
   job (launchd, weekdays 09:00 IST) checks the Dhan token and TradingView, draws the liquidity
   map on the TradingView "Claude " layout, redraws it after every 5-minute bar, notifies on
-  tradeable sweeps and settles open paper positions; it never opens a trade. In Claude, this
-  workflow takes a live sweep through /trader-liquidity entry -> /trader-exit -> /trader-budget
-  -> /trader-risk -> the paper ticket -> the user's yes -> /trader-broker, draws the position,
-  and closes the day with a summary and a picture. Also installs, checks or removes the
+  tradeable sweeps and on each add to a working setup (+1 lot on a 5-min close across PDH /
+  PDL / PDC / prior week / a round 100), and settles open paper positions; it never opens a
+  trade. In Claude, this workflow takes a live sweep (or an add) through /trader-liquidity
+  entry (or add) -> /trader-exit -> /trader-budget -> /trader-risk -> the paper ticket -> the
+  user's yes -> /trader-broker, draws the position, and closes the day with a summary and a
+  picture. Also installs, checks or removes the
   schedule. Use when the user says "start my sweep day", "sweep day", "a sweep fired", "take
-  the sweep", "take this setup", "liquidity workflow", "end of day sweep summary", "is the
+  the sweep", "take this setup", "add a lot", "take the add", "pyramid", "liquidity workflow", "end of day sweep summary", "is the
   sweep job running", "install / stop the sweep schedule", or runs /trader-sweep-day.
 argument-hint: "[start|take|status|end|install|uninstall]"
 ---
@@ -33,6 +35,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 | 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, ring on tradeable sweeps and held breaks of strong pools. On the chart: an amber **WATCH** box while a pool is pierced (the close that would confirm, and by when), then a **SETUP** box when it confirms (enter at that candle's close; stop and 2R target drawn). Each setup's box stays on the chart, ending at the candle that hits its stop or target (until then at the latest candle). After 3 candles its label shows the result instead (open, target, stopped, flat) | background job |
 | on a ring | 3. take the setup: entry → exit → budget → risk → ticket | Claude, this workflow |
 | on the user's yes | 4. paper fill, then manage to stop / target / 15:15 | Claude starts it; the job also settles exits each bar |
+| on an ADD ring | 4b. add 1 lot to the open trade: add → exit → budget (1 lot) → risk → ticket → the user's yes. On the chart: a blue **▲ ADD** label at each add close and a blue dashed **NEXT ADD** line at the level the next close must cross | Claude, this workflow |
 | 15:30 | 5. end of day: summary file, session picture, one notification | background job |
 | weekly | 6. review: `scan --days 5` against the frozen backtest | Claude, on request |
 
@@ -44,6 +47,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 - **One at a time** (rule `sweep_overlap`, "stronger"): if a setup confirms while another is still open, the one with the stronger pool stays and the other is hidden.
 - **Strong setups only** (rule `sweep_strong`, on by default): a pool (weak ones too, rule `sweep_weak_pools`), plus a pin bar or engulfing candle at the sweep. Anything else is hidden and never rings. Not tested for P&L.
 - **15m trend filter** (rule `sweep_bias`, on by default): only setups with the 15m trend are drawn, rung or enterable, except a strong setup against it: a medium or strong pool with a pin bar or engulfing candle, labelled "against the 15m … trend". The trend flips only on a 15m CHoCH. The log records the trend at the start and each change. Backtested, it's less bad than the frozen rule but still negative (−0.055R out of sample); see /trader-liquidity.
+- **Adds** (rule `sweep_pyramid`, "level"): while a setup is open, a 5-minute close across PDH / PDL / PDC / the prior week's high or low / a round 100, in the trade's direction, rings "ADD 1 lot" (at most `sweep_pyramid_max` 2 per trade, none after 15:00). Backtested: +65R over 2.5 years against +7R without adds, with a bigger drawdown; the gain is not proven (t 1.5). See /trader-liquidity.
 - **Its log** is `~/dayT/trader/logs/sweepday.log`. **The latest read** is `~/dayT/trader/liquidity.json`.
 - **Problems are notified once and retried:**
   - an expired Dhan token (it keeps checking every 5 minutes, so a token set late still saves the day);
@@ -70,7 +74,7 @@ Run these in order. Stop at the first error and show it to the user; never work 
    - There's no resting target; the 2R level is shown for reference only.
    - Flat by 15:15.
    - With `sweep_exit` "target", the command has no `--breakeven`/`--trail` and puts a resting premium target at 2R instead.
-4. **Budget:** `size.py` sizes it in whole lots inside max loss per trade, daily loss room, outlay, cash and max lots.
+4. **Budget:** `size.py` sizes it in whole lots inside max loss per trade, daily loss room, outlay, cash and max lots. While adds are on (`sweep_pyramid` "level") a sweep entry is **1 lot** (`sweep_pyramid_lots`), as tested: 1 lot + up to 2 adds of 1 lot, 3 lots at most.
 5. **Risk:** `check.py` returns PASS or BLOCK with every reason. **Sweeps outside your entry window (`no_entries_before` to `no_entries_after`, now 09:30–15:00) are blocked.** Flat by stays at 15:15, so a 15:00 entry has at most 15 minutes. A BLOCK ends it: report the reasons.
 6. **Ticket:** `paper.py ticket`. Show the ticket to the user exactly as printed: contract, lots, entry, NIFTY stop, target, ₹ at risk, R:R.
 7. **Ask for a yes.** Fill only after the user says yes in this conversation. Then:
@@ -80,6 +84,21 @@ Run these in order. Stop at the first error and show it to the user; never work 
    Without a yes, nothing is filled.
 8. **Manage:** start `paper.py manage --watch` in the background and relay its exits. The background job also settles exits each bar, so the position closes on plan even if Claude is closed.
 9. **Draw:** `python3 "$LIQ/liquidity.py" draw` puts the position on the chart (the job also redraws on the next bar).
+
+## Stage 4b: add a lot (when an ADD rang, or the user says "add the lot")
+
+Same discipline: in order, stop at the first error, never work around a refusal.
+
+1. **Read now:** `python3 "$LIQ/liquidity.py"`. If there's no **ADD NOW** block, say so (the add was more than 3 candles ago, or the trade is out). Stop.
+2. **Add:** `python3 "$LIQ/liquidity.py" add`.
+   - It refuses without an open paper position for that setup, when this add is already in, or when the trade has its most adds.
+   - It writes `entry.json` for 1 lot of the position's own contract at the live ask, with the trade's NIFTY stop now as the stop, and prints the next commands. Run them as printed:
+3. **Exit plan:** `exit.py --stop spot --spot-stop <the stop now> ...` (the premium the lot would be sold at, for sizing; the lot keeps no exit of its own).
+4. **Budget:** `size.py --lots 1`.
+5. **Risk:** `check.py`. For an add it checks the **whole position's** loss if NIFTY touches the stop now against `max_loss_per_trade`, does not count it as a new entry, and blocks a third add (`sweep_pyramid_max`).
+6. **Ticket:** `paper.py ticket` shows "PAPER ADD … joins P…". Show it exactly as printed.
+7. **Ask for a yes.** Only after it: `paper.py buy --yes "<the user's exact words>"`. The lot joins the position: one position, average premium, all lots on its NIFTY stop, out together.
+8. **Draw:** `python3 "$LIQ/liquidity.py" draw`.
 
 ## Stage 5: end of day ("how did today go")
 

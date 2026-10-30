@@ -791,6 +791,136 @@ def fixture_days():
     return by
 
 
+class Pyramid(unittest.TestCase):
+    """Adding lots to a working sweep trade (pyramid.py): a 5m close across PDH / PDL / PDC / PW or a round 100."""
+    RULES = dict(N.DEFAULTS, no_entries_after="15:00", sweep_max_stop=40, sweep_pyramid="level", sweep_pyramid_max=2,
+                 sweep_pyramid_after_r=0)
+
+    def test_what_counts_as_crossing_a_level(self):
+        P, lv = liq.P, [("PDH", 22950.0)]
+        self.assertEqual(P.crossed(22890, 22960, lv, 1), ["round 22,900", "PDH 22,950"])
+        self.assertEqual(P.crossed(22960, 22890, lv, 1), [])                       # down: not for a long
+        self.assertEqual(P.crossed(22960, 22890, lv, -1), ["PDH 22,950", "round 22,900"])
+        self.assertEqual(P.crossed(22910, 22940, lv, 1), [])                       # nothing in between
+        self.assertEqual(P.crossed(22950, 22960, lv, 1), [])                       # from the level, not across it
+        self.assertEqual(P.crossed(22890, 22900, [], 1), ["round 22,900"])         # a close on the round number counts
+        self.assertEqual(P.next_level(22910, lv, 1), (22950.0, "PDH 22,950"))
+        self.assertEqual(P.next_level(22910, lv, -1), (22900, "round 22,900"))
+
+    def test_add_candles(self):
+        P, lv = liq.P, [("PDH", 1120.0)]
+        st = {"dir": "long", "entry": 1090.0, "risk": 20.0, "stop": 1070.0}
+        bars = ohlc([(1080, 1092, 1078, 1090), (1090, 1104, 1089, 1102),          # 09:20 closes across 1,100
+                     (1102, 1110, 1098, 1105), (1105, 1125, 1104, 1124),          # 09:30 across PDH 1,120
+                     (1124, 1135, 1120, 1130)])
+        cut = datetime.time(15, 0)
+        got = lambda *a, **k: [x["i"] for x in P.adds(bars, *a, **k)]
+        self.assertEqual(got(0, st, 4, "trail", lv, cut), [1, 3])
+        self.assertEqual(got(0, st, 4, "trail", lv, cut, max_adds=1), [1])
+        self.assertEqual(got(1, dict(st, entry=1102.0), 4, "trail", lv, cut), [3])   # never the entry candle
+        self.assertEqual(got(0, st, 3, "trail", lv, cut), [1])                      # nor the candle the stop is hit in
+        self.assertEqual(got(0, st, 3, "open", lv, cut), [1, 3])                    # an open trade's latest candle counts
+        self.assertEqual(got(0, st, 4, "trail", lv, datetime.time(9, 25)), [1])     # none closing after the cutoff
+        self.assertEqual(got(0, st, 4, "trail", lv, cut, after_r=1), [3])           # +1R first (the 09:25 high, 1,110)
+        self.assertEqual(P.adds(bars, 0, st, 4, "trail", lv, cut)[0], {"n": 1, "i": 1, "price": 1102, "levels": ["round 1,100"]})
+
+    def read_1016(self, hhmm, cfg=None):
+        days = fixture_days()
+        d = datetime.date(2026, 10, 16)
+        today = [b for b in days[d] if b["t"] + datetime.timedelta(minutes=5) <= at(hhmm, d)]
+        return liq.read({"day": d, "now": at(hhmm, d), "prior": {x: v for x, v in days.items() if x < d}, "today": today,
+                         "dh": None, "offline": "test", "live": False}, cfg or self.RULES)[0]
+
+    def test_16_oct_long_adds_twice(self):
+        """16 Oct, the 09:35 long: adds on the 09:55 close (across PDC 22,997 and 23,000) and the 10:05 close (PDH)."""
+        o = self.read_1016("10:00")
+        st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
+        self.assertEqual([(a["at"], a["price"], a["levels"]) for a in st["adds"]],
+                         [("09:55", 23026.95, ["PDC 22,997", "round 23,000"])])
+        self.assertEqual((st["add_next"]["price"], st["add_next"]["level"], st["add_next"]["n"]), (23056.4, "PDH 23,056", 2))
+        self.assertEqual((o["add_now"]["n"], o["add_now"]["at"], o["add_now"]["stop_now"]), (1, "09:55", 22938.0))
+        sp = liq.TV.spec(o)
+        texts = [s.get("text", "") for s in sp]
+        self.assertIn("\u25b2 ADD +1 lot (1 of 2) at 23,027: closed above PDC 22,997, round 23,000", texts)
+        self.assertIn("NEXT ADD: +1 lot on a 5m close above 23,056 (PDH 23,056), add 2 of 2, by 15:00", texts)
+        self.assertTrue(any(s["shape"] == "trend_line" and s["point"]["price"] == 23056.4 for s in sp))
+        seen = set()
+        rings = [(t, ring) for t, _, ring in liq.new_events(o, seen) if "ADD" in t]
+        self.assertEqual(rings, [("NIFTY sweep trade: ADD 1 lot", True)])
+        self.assertFalse([t for t, _, _ in liq.new_events(o, seen) if "ADD" in t])   # once
+        self.assertIn("ADD NOW (the 09:35 long setup, still open)", liq.report(o))
+        late = self.read_1016("15:30")
+        st = next(e["setup"] for e in late["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
+        self.assertEqual([a["at"] for a in st["adds"]], ["09:55", "10:05"])
+        self.assertEqual((st["add_next"], late["add_now"]), (None, None))           # done: no next add, nothing to take
+        self.assertFalse(any(x.get("text", "").startswith("NEXT ADD") for x in liq.TV.spec(late)))
+        off = self.read_1016("10:00", dict(self.RULES, sweep_pyramid="off"))
+        self.assertEqual(off["add_now"], None)
+        self.assertFalse(any("ADD" in x.get("text", "") for x in liq.TV.spec(off)))
+        a = o["add_now"]
+        led = ledger()
+        led["positions"] = [{"pos_id": "P1", "setup": "sweep", "side": "CE", "signal_time": "2026-10-16 09:40:00",
+                             "entry_time": "2026-10-16 09:58:00"}]                 # taken 18 minutes after the signal
+        self.assertEqual(liq.held_for(led, a)["pos_id"], "P1")
+        led["positions"][0]["signal_time"] = "2026-10-16 10:40:00"                 # another setup's trade
+        self.assertIsNone(liq.held_for(led, a))
+        self.assertIs(liq.without_add(o["events"][0], None), o["events"][0])
+        ev = next(e for e in o["events"] if e["bar"] == a["bar"] and e["kind"] == "sweep")
+        self.assertEqual(liq.without_add(ev, a)["setup"]["adds"], [])              # a late start rings only the live add
+
+    def add_order(self, **over):
+        rec = plan_rec(add_to="P1", add={"n": 1, "max": 2, "trigger_bar": "2026-10-22 10:20:00", "at": "10:20",
+                                         "levels": ["round 22,800"]})
+        order, _, _ = size.size(rec, CFG, ledger(), D, 1)
+        return dict(order, **over)
+
+    def held(self, order, **over):
+        return dict({"pos_id": "P1", "security_id": order["contract"]["security_id"], "name": order["contract"]["name"],
+                     "entry": 110.0, "stop": 120.0, "qty": 65, "lots": 1, "entry_time": "2026-10-22 09:40:00",
+                     "order_id": "x", "setup": "sweep"}, **over)
+
+    def test_risk_checks_an_add_as_part_of_its_trade(self):
+        order = self.add_order()
+        self.assertEqual((order["add_to"], order["lots"]), ("P1", 1))
+        led = ledger()
+        led["positions"] = [self.held(order)]
+        led["trades"] = [{"entry_time": "2026-10-22 09:%02d:00" % m, "exit_time": "2026-10-22 09:50:00", "pnl": 0.0}
+                         for m in (20, 25)]                                        # 3 entries today with the open one
+        v, blocks, _, nums = check.check(order, CFG, led, at("10:25"))
+        self.assertEqual(v, "PASS", blocks)                                        # not a duplicate, not a 4th entry
+        self.assertLess(nums["held_at_stop"], 0)                                   # the held lot is in profit at that stop
+        for held, want in ((self.held(order, entry=150.0), "with this add the position (2 lots) loses"),
+                           (self.held(order, adds=[{}, {}]), "already has 2 adds"),
+                           (self.held(order, security_id=1), "is not the contract of P1")):
+            led["positions"] = [held]
+            v, blocks, _, _ = check.check(order, CFG, led, at("10:25"))
+            self.assertEqual(v, "BLOCK")
+            self.assertIn(want, " | ".join(blocks))
+        led["positions"] = []
+        self.assertIn("position P1 is not open", " | ".join(check.check(order, CFG, led, at("10:25"))[1]))
+        led["positions"] = [self.held(order)]
+        self.assertIn("sweep_pyramid off", " | ".join(check.check(order, dict(CFG, sweep_pyramid="off"), led, at("10:25"))[1]))
+
+    def test_broker_joins_an_add_to_its_position(self):
+        led = ledger()
+        order, _, _ = size.size(plan_rec(), CFG, led, D)
+        v = {"at": "2026-10-22 10:25:00"}
+        pos = paper._fill_record(order, 162.6, at("10:25"), "yes", CFG, v)
+        add = dict(order, id="A1", add_to=pos["pos_id"], stop=170.0, spot_stop=22790.0,
+                   add={"n": 1, "max": 2, "trigger_bar": "2026-10-22 10:40:00", "at": "10:40", "levels": ["round 22,800"]})
+        self.assertIn("PAPER ADD", "\n".join(paper.ticket_lines(add, None)))
+        self.assertIn("joins      %s, add 1 of 2" % pos["pos_id"], "\n".join(paper.ticket_lines(add, None)))
+        new, cost = paper.merge_add(pos, add, 182.6, at("10:45"), "add it", CFG, v, {})
+        self.assertEqual((new["lots"], new["qty"], new["entry"], new["stop"]), (2, 130, 172.6, 170.0))
+        self.assertEqual(new["base"], {"entry": 162.6, "stop": pos["stop"], "qty": 65, "lots": 1})
+        self.assertEqual([(x["n"], x["premium"], x["order_id"]) for x in new["adds"]], [(1, 182.6, "A1")])
+        for k in ("spot_stop", "spot_entry", "be_level", "entry_time", "trail", "pos_id"):
+            self.assertEqual(new[k], pos[k], k)                                    # it rides the same stop
+        self.assertAlmostEqual(cost, 182.6 * 65 + new["adds"][0]["charges"], places=2)
+        t = paper.close_position(led, new, 262.6, at("11:30"), "trail", CFG)
+        self.assertEqual(t["r"], round((262.6 - 172.6) * 130 / ((162.6 - pos["stop"]) * 65), 2))   # R on the first lot's risk
+
+
 class FakeChart:
     """Stands in for tvbridge.mjs: a chart with some user drawings, ids, and the state file."""
 
@@ -829,7 +959,8 @@ class Liquidity(unittest.TestCase):
         for d in (N.DEFAULTS, CFG):
             p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False, "sweep_max_stop": 0, "sweep_overlap": "all",
                                     "sweep_exit": "target", "sweep_htf_labels": False, "sweep_weak_pools": False,
-                                    "sweep_trail_style": "candle", "sweep_stop_floor": 0.10, "sweep_stop_floor_pts": 20})
+                                    "sweep_trail_style": "candle", "sweep_stop_floor": 0.10, "sweep_stop_floor_pts": 20,
+                                    "sweep_pyramid": "off"})
             p.start()
             self.addCleanup(p.stop)
 
@@ -1307,6 +1438,12 @@ class Liquidity(unittest.TestCase):
         plan_rec = dict(rec, plan=pl)
         order, _, _ = size.size(plan_rec, CFG, {"cash": 200000, "positions": [], "trades": []}, dd["day"])
         self.assertGreaterEqual(order["lots"], 1)
+        one, _, _ = size.size(plan_rec, dict(CFG, sweep_pyramid="level", max_loss_per_trade=20000),
+                              {"cash": 200000, "positions": [], "trades": []}, dd["day"])
+        self.assertEqual((one["lots"], one["decided_by"]), (1, "sweep lots with adds"))   # 1 lot + 1-lot adds, as tested
+        _, blocks, _, _ = check.check(dict(order, lots=2, qty=130), dict(CFG, sweep_pyramid="level"),
+                                      {"cash": 200000, "positions": [], "trades": []}, at("10:27", dd["day"]))
+        self.assertTrue(any("with adds on a sweep entry is 1 lot" in b for b in blocks), blocks)
         verdict, blocks, _, _ = check.check(order, CFG, {"cash": 200000, "positions": [], "trades": []}, at("09:27", dd["day"]))
         self.assertEqual(verdict, "BLOCK")
         self.assertTrue(any("no entries before 09:30" in b for b in blocks), blocks)

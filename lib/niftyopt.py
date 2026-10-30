@@ -97,6 +97,11 @@ DEFAULTS = {
     "sweep_stop_floor": 0.07,     # sweeps: the stop at least max(sweep_stop_floor_pts, this x daily ATR) from the
     "sweep_stop_floor_pts": 15,   # entry (the frozen rule: 0.10 and 20)
     "sweep_max_stop": 40,         # sweeps: no setup if the NIFTY stop is more than this many points away; 0 = no limit
+    "sweep_pyramid": "level",     # sweeps: add 1 lot when a 5-min close crosses PDH / PDL / PDC / PWH / PWL or a round
+                                  # 100 in the trade's direction (pyramid.py); "off" = never add
+    "sweep_pyramid_max": 2,       # sweeps: at most this many adds to one trade (1 lot each, all on the trade's stop)
+    "sweep_pyramid_after_r": 0,   # sweeps: adds only once the trade has gone this many R (1 = after breakeven); 0 = any time
+    "sweep_pyramid_lots": 1,      # sweeps, while sweep_pyramid is on: lots for the entry and for each add (tested: 1 + 1 + 1)
     "flat_by": "15:15",
     "min_premium": 20,
     "max_spread_pct": 3.0,        # (ask - bid) / mid, %
@@ -1474,6 +1479,14 @@ def _cmd_config(a):
             raise NiftyError("sweep_trail_atr must be a number above 0 (ATRs behind the best price)")
         if k == "sweep_trail_buffer" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
             raise NiftyError("sweep_trail_buffer must be points (a number), 0 or more")
+        if k == "sweep_pyramid" and val not in ("level", "off"):
+            raise NiftyError("sweep_pyramid must be level or off")
+        if k == "sweep_pyramid_max" and not (isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 5):
+            raise NiftyError("sweep_pyramid_max must be a whole number of adds, 1 to 5")
+        if k == "sweep_pyramid_lots" and not (isinstance(val, int) and not isinstance(val, bool) and val >= 1):
+            raise NiftyError("sweep_pyramid_lots must be a whole number of lots, 1 or more")
+        if k == "sweep_pyramid_after_r" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and 0 <= val <= 3):
+            raise NiftyError("sweep_pyramid_after_r must be R between 0 (any time) and 3")
         if k == "sweep_exit" and val not in ("trail", "target"):
             raise NiftyError("sweep_exit must be trail or target")
         if k == "sweep_overlap" and val not in ("stronger", "all"):

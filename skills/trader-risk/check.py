@@ -9,7 +9,8 @@ an order whose exact contents passed here, recently.
 What blocks an order:
   scope        not a paper order; not a NIFTY index option (NSE_FNO OPTIDX) on
                the NIFTY 50; not a BUY of a CE or PE (no option writing, ever)
-  format       qty is not whole lots, no stop, stop/target on the wrong side
+  format       qty is not whole lots, no stop, stop/target on the wrong side; a sweep entry or add
+               over sweep_pyramid_lots (1) while sweep_pyramid is on
   max loss     loss at the stop with charges, from the higher of the plan's
                entry and a fresh ask, over max_loss_per_trade
   reward:risk  under min_rr at that price
@@ -21,6 +22,9 @@ What blocks an order:
   money        premium over max_premium_outlay, or over the paper cash
   expiry       the contract has expired
   duplicate    already holding this contract, or this order already filled
+  add          an add (pyramid) order: its position is not open, is another contract, already has
+               sweep_pyramid_max adds, or sweep_pyramid is off; max loss is then the whole position's loss
+               at the stop now; an add is not a new entry for max_trades_per_day
   win-gate     playbook orders (Setups A / B): a playbook trade still open, trade 1
                lost today, or pdh_max_trades (2) already taken; the playbook window
                (pdh_first_entry to pdh_last_entry 13:00, 12:00 on expiry day)
@@ -64,6 +68,11 @@ def check(order, cfg, led, now, fresh=None):
         blocks.append("format: qty %s is not %s whole lots of %s" % (order.get("qty"), lots, lot))
     if lots > cfg["max_lots"]:
         blocks.append("format: %d lots is over max_lots %d" % (lots, cfg["max_lots"]))
+    if order.get("setup") == "sweep" and cfg.get("sweep_pyramid", "level") == "level" \
+            and lots > int(cfg.get("sweep_pyramid_lots", 1)):
+        blocks.append("format: %d lots, but with adds on a sweep %s is %d lot%s (sweep_pyramid_lots)" % (
+            lots, "add" if order.get("add_to") else "entry", int(cfg.get("sweep_pyramid_lots", 1)),
+            "" if int(cfg.get("sweep_pyramid_lots", 1)) == 1 else "s"))
 
     e0 = float(order.get("limit_price") or 0)
     s = order.get("stop")
@@ -104,8 +113,19 @@ def check(order, cfg, led, now, fresh=None):
         if total > cfg["daily_loss_limit"]:
             blocks.append("daily: realized loss %s + open risk %s + this %s is over daily_loss_limit %s"
                           % (N.money(loss_today), N.money(st["open_risk"]), N.money(loss), N.money(cfg["daily_loss_limit"])))
-        if st["entries"] >= cfg["max_trades_per_day"]:
+        if st["entries"] >= cfg["max_trades_per_day"] and not order.get("add_to"):   # an add is not a new entry
             blocks.append("daily: %d entries today already (max_trades_per_day %d)" % (st["entries"], cfg["max_trades_per_day"]))
+        held = next((p for p in led["positions"] if order.get("add_to") and p.get("pos_id") == order["add_to"]), None)
+        if held and held["security_id"] == c.get("security_id"):
+            # one trade, one stop: what the whole position loses if NIFTY touches the stop now
+            at_stop = (held["entry"] - s) * held["qty"]
+            combined = loss + at_stop
+            nums.update({"held_at_stop": round(at_stop, 2), "combined_loss": round(combined, 2)})
+            if combined > cfg["max_loss_per_trade"]:
+                blocks.append("max loss: with this add the position (%d lots) loses %s at the stop (%s on the lots held, "
+                              "%s on this one), over max_loss_per_trade %s" % (
+                                  held["lots"] + lots, N.money(combined), N.money(at_stop), N.money(loss),
+                                  N.money(cfg["max_loss_per_trade"])))
 
     playbook = order.get("setup") in N.PLAYBOOK
     if playbook:
@@ -159,9 +179,22 @@ def check(order, cfg, led, now, fresh=None):
         elif exp == now.date():
             warns.append("expiry: this contract expires today; premium decays fast into 3:30 PM")
 
-    if any(p["security_id"] == c.get("security_id") for p in led["positions"]):
+    if order.get("add_to"):                                    # an add (pyramid) to the open sweep position
+        held = next((p for p in led["positions"] if p.get("pos_id") == order["add_to"]), None)
+        mx = int(cfg.get("sweep_pyramid_max", 2))
+        if not held:
+            blocks.append("add: position %s is not open" % order["add_to"])
+        elif held["security_id"] != c.get("security_id"):
+            blocks.append("add: %s is not the contract of %s (%s)" % (c.get("name"), held["pos_id"], held["name"]))
+        elif len(held.get("adds") or []) >= mx:
+            blocks.append("add: %s already has %d adds (sweep_pyramid_max %d)" % (held["pos_id"], len(held["adds"]), mx))
+        elif cfg.get("sweep_pyramid", "level") == "off":
+            blocks.append("add: adding to trades is off (sweep_pyramid off)")
+    elif any(p["security_id"] == c.get("security_id") for p in led["positions"]):
         blocks.append("duplicate: already holding %s" % c.get("name"))
-    if any(x.get("order_id") == order.get("id") for x in led["positions"] + led["trades"]):
+    filled = [x.get("order_id") for x in led["positions"] + led["trades"]]
+    filled += [y.get("order_id") for x in led["positions"] + led["trades"] for y in x.get("adds") or []]
+    if order.get("id") in filled:
         blocks.append("duplicate: order %s already filled" % order.get("id"))
 
     sig = order.get("signal_time")

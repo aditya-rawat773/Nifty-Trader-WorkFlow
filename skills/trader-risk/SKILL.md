@@ -29,7 +29,7 @@ python3 "${CLAUDE_SKILL_DIR}/check.py" --json       # exit code 0 = PASS, 2 = BL
 | check | blocks when |
 | --- | --- |
 | scope | not a paper order; not NSE_FNO OPTIDX on NIFTY; not a BUY; side not CE/PE |
-| format | qty not whole lots; over `max_lots`; no stop; stop not between 0 and entry; target not above entry |
+| format | qty not whole lots; over `max_lots`; no stop; stop not between 0 and entry; target not above entry; a sweep entry or add over `sweep_pyramid_lots` (1) while `sweep_pyramid` is on |
 | max loss | (entry - stop) x qty + charges over `max_loss_per_trade`, at max(plan entry, live ask) |
 | reward:risk | under `min_rr` at that price |
 | daily | today's realized loss + open risk + this trade over `daily_loss_limit`; entries today at `max_trades_per_day` |
@@ -38,6 +38,7 @@ python3 "${CLAUDE_SKILL_DIR}/check.py" --json       # exit code 0 = PASS, 2 = BL
 | money | premium over `max_premium_outlay`; cost over paper cash |
 | expiry | contract already expired |
 | duplicate | already holding the contract; the order already filled |
+| add | an add to an open sweep position (`add_to`, from `/trader-liquidity add`): that position not open, another contract, `sweep_pyramid_max` adds already in, or `sweep_pyramid` off. Max loss is then the whole position's: what the lots held lose at this order's stop (a lot in profit there counts as a gain) plus this lot, against `max_loss_per_trade`. An add is not a new entry for `max_trades_per_day` |
 | win-gate | playbook orders (Setup A / B): a playbook trade still open; trade 1 lost today; `pdh_max_trades` (2) taken |
 | playbook time | entries between `pdh_first_entry` and `pdh_last_entry` (13:00, or `pdh_last_entry_expiry` 12:00 on expiry day); past the order's flat-by (14:00) |
 

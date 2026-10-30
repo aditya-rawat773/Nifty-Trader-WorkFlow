@@ -173,6 +173,33 @@ def take_replay(cfg, d, o, now, words):
     return chain("paper", "buy", "--yes", words)[0] == 0
 
 
+def take_replay_add(cfg, d, o, now, words):
+    """An add (pyramid.py) on a past day, through the same skills: add -> exit -> budget (1 lot) -> risk -> fill."""
+    a = o["add_now"]
+    log("  ADD %d of %d to the %s %s: the %s candle closed %s %s across %s" % (
+        a["n"], a["max"], a["sweep_at"], a["dir"], a["at"], "above" if a["dir"] == "long" else "below", N.num(a["price"]),
+        ", ".join(a["levels"])))
+    try:
+        out = L.make_add(d, o, cfg, now, True)
+    except N.NiftyError as e:
+        log("    add| refused: %s" % e)
+        return False
+    for line in out.splitlines():
+        log("    add| " + line)
+    st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and e["bar"] == a["bar"] and e["side"] == a["side"])
+    trail = L.T.args(st) if st.get("exit_model") == "trail" else []
+    if chain("exit", "--stop", "spot", "--spot-stop", "%.2f" % a["stop_now"], "--target-r", "2", *trail)[0] != 0:
+        return False
+    if chain("size", "--lots", "1")[0] != 0:
+        return False
+    if chain("risk")[0] != 0:
+        log("  risk BLOCKED the add")
+        return False
+    chain("paper", "ticket")
+    log("  yes (replay, your words): %r" % words)
+    return chain("paper", "buy", "--yes", words)[0] == 0
+
+
 def replay_day(cfg, day, start, words, draw=True):
     """One past session through the job's loop, bar by bar, with the trade chain on each tradeable sweep."""
     hist = L.cached_history()
@@ -204,6 +231,9 @@ def replay_day(cfg, day, start, words, draw=True):
             chain("paper", "manage", "--now", N.stamp(now))
         if o["now"] and o["now"]["sweep_at"] == b["t"].strftime("%H:%M") and not N.load_ledger(cfg, True)["positions"]:
             take_replay(cfg, d, o, now, words)
+        a = o.get("add_now")
+        if a and a["add_bar"] == N.stamp(b["t"]) and L.held_for(N.load_ledger(cfg, True), a):
+            take_replay_add(cfg, d, o, now, words)
         if draw and tv_ok:
             r = L.draw_quietly(o, cfg, True)
             if r and not r.get("skipped"):
@@ -300,9 +330,9 @@ def _day(a):
                 if o["bias"]["on"] and o["bias"]["text"] != last_trend:
                     last_trend = o["bias"]["text"]
                     log("trend: %s" % last_trend)
-                if catch_up:                                     # log what came before, ring only a setup still live
-                    n = o["now"]
-                    old = [e for e in o["events"]
+                if catch_up:                                     # log what came before, ring only a setup / add still live
+                    n, a = o["now"], o.get("add_now")
+                    old = [L.without_add(e, a) for e in o["events"]
                            if not (n and e["kind"] == "sweep" and e["bar"] == n["bar"] and e["side"] == n["side"])]
                     for title, msg, _ in L.new_events(dict(o, events=old), seen):
                         log("    (earlier today) %s: %s" % (title, msg))

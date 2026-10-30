@@ -33,6 +33,7 @@ python3 "${CLAUDE_SKILL_DIR}/liquidity.py" scan --days 10            # every swe
 python3 "${CLAUDE_SKILL_DIR}/liquidity.py" watch [--draw]            # ring on tradeable sweeps (and redraw each bar)
 python3 "${CLAUDE_SKILL_DIR}/liquidity.py" draw [--remove]           # draw the read on the TradingView Claude layout
 python3 "${CLAUDE_SKILL_DIR}/liquidity.py" entry                     # a live setup -> entry.json -> /trader-exit ...
+python3 "${CLAUDE_SKILL_DIR}/liquidity.py" add                       # a live add -> entry.json for +1 lot of the open trade
 ```
 
 The whole day (background job, alerts, taking a setup through exit, budget, risk and the paper broker) is the
@@ -42,7 +43,7 @@ The whole day (background job, alerts, taking a setup through exit, budget, risk
 - A run takes under a second once the day's history is cached.
 - **Replays** of a cached session need no Dhan token. Live runs need one. If the token has expired, say so and point to `python3 ~/.claude/skills/trader-scanner/niftyopt.py token --set`. Never ask for the token's value.
 - `watch` runs until 15:30 or `--until`. Run it in the background, tell the user it is running, and relay its rings.
-  - It rings only for a confirmed sweep with a setup, and for a held break of a strong pool. Pierces are printed, not rung.
+  - It rings only for a confirmed sweep with a setup, an add to a setup (below), and a held break of a strong pool. Pierces are printed, not rung.
   - So far it has run only on a simulated clock over the recorded 19 Oct bars (tests), not in a live session.
 - `draw` works only on the TradingView **Claude** layout (NSE:NIFTY), through `tvbridge.mjs` and `~/tradingview-mcp`:
   - it checks the layout before every shape;
@@ -50,7 +51,9 @@ The whole day (background job, alerts, taking a setup through exit, budget, risk
   - it never changes indicators, symbol or timeframe.
   - **Live cues**, redrawn every bar:
     - **WATCH** (amber dashed box): a pool has been pierced and the sweep is not confirmed yet. Its label gives the exact trigger, e.g. "SHORT (PE) if a 5m candle closes below 23,150 by 09:45". It disappears when the sweep confirms or the break holds.
+    - **ADD** (blue, rule `sweep_pyramid`): a "▲ ADD +1 lot (1 of 2) at 23,027: closed above PDC 22,997, round 23,000" label at each candle close that was an add, on taken and not-taken setups alike. While the trade is open and has room for another add, a blue dashed **NEXT ADD** line sits at the level the next close must cross, labelled e.g. "NEXT ADD: +1 lot on a 5m close above 23,056 (PDH 23,056), add 2 of 2, by 15:00".
     - **SETUP** (amber label + long/short box): a sweep just confirmed. The entry is the confirming candle's close; the box shows the stop and the 2R target. The amber label stays for up to 3 candles while neither is hit (that is how long `entry` will still take it), and says so when the time is outside the user's entry window. After that the box stays on the chart with a result label. The box runs from the entry to the candle that hits the stop or target (to the latest candle while neither has, growing each bar; to 15:15 if neither did). The label reads "not taken ... -> open", "target hit in the 12:15 candle", "stop hit in the 09:25 candle" or "flat 15:15" (green, red or grey). Every setup of the day is drawn, including two on the same candle. A filled paper trade replaces its setup with the trade's own box.
+- `add` is live only. It refuses without a live add (one fired within the last 3 candles of a setup still open), without an open paper position for that setup, or when that add or the most adds are already in. It writes `entry.json` for 1 lot of the position's own contract at the live ask, with the trade's NIFTY stop now as its stop and `add_to` the position, and prints the same chain with `size.py --lots 1`.
 - `entry` is live only. It refuses without a live setup, or while a paper position is open. It writes `entry.json` (setup `sweep`, the contract at the live ask) and prints the exact `/trader-exit`, `/trader-budget`, `/trader-risk` and ticket commands.
 - **Sharing the chart:** send it with SendUserFile (render).
 
@@ -67,6 +70,7 @@ The whole day (background job, alerts, taking a setup through exit, budget, risk
    - entry, stop and target;
    - the contract with its ask and delta, and the rupee risk per lot;
    - whether it falls outside the user's entry window.
+   **Add now**, only if the script prints "ADD NOW": +1 lot of the open trade, which add (1 of 2), the close and the level it crossed, and the trade's stop now. It goes through the same chain (`add`, exit, `size.py --lots 1`, risk, ticket, the user's yes).
 6. **One line of honesty, always:**
    - The rule was frozen and tested on 30 Oct 2026, before any profit numbers were run.
      - Out of sample (Mar 2024 – Aug 2025): −0.097R a trade after costs, t −2.2, 873 trades.
@@ -179,6 +183,33 @@ The ATR trail also had the smallest drawdown (−25R). It is still about zero (t
 
 **Example:** 28 Oct, 10:20 long. The candle trail went out at +0.66R on a 10-point dip; the ATR trail rode the rally to +6.52R.
 
+## Adding lots (rule `sweep_pyramid`: "level" by default, "off" = never; `pyramid.py`)
+
+While a setup is open, a 5-minute candle that **closes across a key level in the trade's direction** (the close before it on the other side) is an add: **+1 lot**, bought at that close.
+- The key levels: PDH, PDL, PDC, the prior week's high / low (while not taken this week), and every round 100.
+- Not on the entry candle, not on the candle that hits the stop, none closing after `no_entries_after` (15:00).
+- At most `sweep_pyramid_max` (2) adds. `sweep_pyramid_after_r` (0) > 0 waits until the trade has gone that many R; 1 = only once the stop is at breakeven.
+- Every lot rides the trade's own NIFTY stop (breakeven at +1R, then the trail) and goes out with it. The broker keeps one position: the average premium, the first fill's risk for the R, and each add listed.
+
+**The test** (research/pyramid_grid.py, May 2024 – Oct 2026, spot, the live rules, 524 trades after max 3 a day / done after 2 stops; 1 lot + at most 2 adds of 1 lot, each filled at its trigger close; R after ₹84 a lot on the 1-lot risk). Twenty add rules; the pick was fixed before the run: most R in Sep 2025 – Oct 2026 among rules whose adds also made money in May 2024 – Aug 2025.
+
+| add rule | Sep 25–Oct 26 | May 24–Aug 25 | 2.5 yrs | worst drawdown |
+| --- | --- | --- | --- | --- |
+| **level cross, max 2 (live)** | **+34.0R** | **+31.1R** | **+65.1R** | −39.3R |
+| level cross after +1R, max 2 | +28.1R | +21.7R | +49.7R | −28.9R |
+| reach +1R, then +2R | +27.3R | +26.5R | +53.8R | −43.5R |
+| 5m break of structure, max 2 | +6.2R | +5.8R | +12.0R | −40.2R |
+| no adds | +5.6R | +1.2R | +6.8R | −24.6R |
+
+Say these with it, always:
+- The top five rules are within noise of each other (paired t 0.3–0.4); the extra R from adding has t 1.5 over 2.5 years.
+- Adding only leans into trend days. The setup itself is still about breakeven, so adds magnify what is there; they can't make an edge. The drawdown is bigger (−39R vs −25R).
+- About half the adds come before +1R, while the stop is still the original one. `sweep_pyramid_after_r=1` is the after-breakeven version.
+- Sized as tested: while adds are on, `/trader-budget` makes a sweep entry and each add `sweep_pyramid_lots` (1) lot, so a trade is 3 lots at most, and `/trader-risk` blocks a bigger one.
+- `/trader-risk` checks an add as part of its trade: the whole position's loss at the stop now must fit `max_loss_per_trade`.
+
+The live `liquidity.read` reproduces the test exactly (same 547 setups, 293 adds, +65.1R).
+
 ## Stop limit (rule `sweep_max_stop`: 40 points by default, 0 = none)
 
 This is checked first. A sweep whose NIFTY stop (the extreme ± 0.05 ATR, widened to the floor) is more than 40 points from the entry is no setup.
@@ -250,6 +281,7 @@ It fails the same pass bar. It keeps 30% of setups. The gain over the frozen rul
 | `~/dayT/trader/charts/liquidity-*.html` | charts from `--chart` |
 | `~/dayT/trader/cache/history-5m.json` | the shared 5m history (trader-analysis) |
 | `sweep.py` | the rule: pools, zones, pierce, sweep, setup, outcome |
+| `trail.py`, `pyramid.py` | the trailing exit, and where to add a lot to a working setup |
 | `tvdraw.py`, `tvbridge.mjs` | TradingView drawing (Claude layout only) and session pictures |
 | `sweepday.py` | the background day for `/trader-sweep-day` (launchd, weekdays 09:00) |
 | `~/dayT/trader/tv-liquidity-drawings.json` | the ids of the drawings this skill owns |

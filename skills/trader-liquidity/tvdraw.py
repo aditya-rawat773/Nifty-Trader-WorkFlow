@@ -31,7 +31,7 @@ LAYOUT = os.environ.get("TV_LAYOUT_PATH", "/chart/eM287QmV/")      # the "Claude
 SYMBOL = "NSE:NIFTY"
 STATE = "tv-liquidity-drawings.json"
 TICK = 0.05
-RED, GREEN, GREY = "#f23645", "#089981", "#9598a1"
+RED, GREEN, GREY, BLUE = "#f23645", "#089981", "#9598a1", "#2962ff"
 FILL = {"BSL": "rgba(242,54,69,%s)", "SSL": "rgba(8,153,129,%s)"}
 STYLE = {"strong": (2, 0, "0.25"), "medium": (1, 0, "0.15"), "weak": (1, 2, "0.08")}   # width, line style, fill
 
@@ -142,6 +142,7 @@ def spec(o, trades=()):
             continue
         short = st["dir"] == "short"
         e_t = stamp_ts(e["bar"]) + 300                        # the confirming candle's close
+        out += add_shapes(st, day, upto)                      # where lots were (or can be) added, taken or not
         if any(abs(stamp_ts(t["entry_time"]) - e_t) <= 900 and (t["side"] == "PE") == short
                for t in trades if t.get("entry_time")):
             continue                                          # taken: the paper trade is drawn instead
@@ -205,6 +206,32 @@ def spec(o, trades=()):
         out.append({"shape": "text", "point": {"time": e_t, "price": t["spot_target"]}, "text": label,
                     "overrides": {"color": col, "fontsize": 12, "bold": True, "fillBackground": True,
                                   "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}})
+    return out
+
+
+def add_shapes(st, day, upto):
+    """A marker at each add candle's close (pyramid.py) and, while the trade is open with room for more,
+    a dashed line at the level the next close must cross for the next add."""
+    out = []
+    up = st["dir"] == "long"
+    for a in st.get("adds") or []:
+        out.append({"shape": "text", "point": {"time": stamp_ts(a["bar"]) + 300, "price": a["price"]},
+                    "text": "%s ADD +1 lot (%d of %d) at %s: closed %s %s" % (
+                        "\u25b2" if up else "\u25bc", a["n"], a["max"], "{:,.0f}".format(a["price"]),
+                        "above" if up else "below", ", ".join(a["levels"])),
+                    "overrides": {"color": BLUE, "fontsize": 11, "bold": True}})
+    nx = st.get("add_next")
+    if nx:
+        end = ts(day, nx["by"])
+        if end > upto:
+            out.append({"shape": "trend_line", "point": {"time": upto, "price": nx["price"]},
+                        "point2": {"time": end, "price": nx["price"]},
+                        "overrides": {"linecolor": BLUE, "linewidth": 2, "linestyle": 2}})
+            out.append({"shape": "text", "point": {"time": upto, "price": nx["price"]},
+                        "text": "NEXT ADD: +1 lot on a 5m close %s %s (%s), add %d of %d, by %s%s" % (
+                            nx["close"], "{:,.0f}".format(nx["price"]), nx["level"], nx["n"], nx["max"], nx["by"],
+                            ", once the trade is +%gR" % nx["after_r"] if nx.get("after_r") else ""),
+                        "overrides": {"color": BLUE, "fontsize": 11, "bold": True}})
     return out
 
 

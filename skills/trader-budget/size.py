@@ -9,6 +9,7 @@ account (ledger.json), and finds the whole LOTS that fit inside every limit:
   outlay        premium paid <= max_premium_outlay
   cash          premium + charges <= paper cash
   lots cap      <= max_lots
+  sweep adds    a sweep entry or add while sweep_pyramid is on: sweep_pyramid_lots (1), as tested
 
 It says which limit decided it, and writes ONE paper BUY order to order.json.
 If one lot already breaks a limit, that is a refusal, not a smaller order.
@@ -72,6 +73,9 @@ def size(plan_rec, cfg, led, day, want_lots=None):
     playbook = plan_rec.get("setup") in N.PLAYBOOK
     if playbook:
         limits.append((int(cfg["pdh_lots"]), "playbook lots", str(cfg["pdh_lots"])))
+    if plan_rec.get("setup") == "sweep" and cfg.get("sweep_pyramid", "level") == "level":
+        n = int(cfg.get("sweep_pyramid_lots", 1))             # 1 lot + 1-lot adds, the tested size
+        limits.append((n, "sweep lots with adds", "%d (sweep_pyramid_lots)" % n))
     if want_lots:
         limits.append((int(want_lots), "your --lots", str(want_lots)))
     lots, decided, cap = min(limits, key=lambda x: x[0])
@@ -85,6 +89,7 @@ def size(plan_rec, cfg, led, day, want_lots=None):
             "paper cash": "one lot costs %s with charges; paper cash is %s" % (N.money(cost(1)), cap),
             "max lots": "max_lots is 0",
             "playbook lots": "pdh_lots is 0",
+            "sweep lots with adds": "sweep_pyramid_lots is 0",
             "your --lots": "--lots must be at least 1",
         }[decided]
         raise SizeError("no trade: " + hint)
@@ -105,6 +110,7 @@ def size(plan_rec, cfg, led, day, want_lots=None):
         "setup": plan_rec.get("setup"), "stop_on": pl.get("stop_on", "premium"), "spot_entry": pl.get("spot_entry"),
         "spot_target": pl.get("spot_target"), "breakeven": pl.get("breakeven"), "be_level": pl.get("be_level"), "trail": pl.get("trail"),
         "trail_buffer": pl.get("trail_buffer"), "trail_atr": pl.get("trail_atr"),
+        "add_to": plan_rec.get("add_to"), "add": plan_rec.get("add"),     # an add to an open sweep position
     }
     return order, limits, {"loss_today": loss_today, "open_risk": st["open_risk"], "room": room}
 
