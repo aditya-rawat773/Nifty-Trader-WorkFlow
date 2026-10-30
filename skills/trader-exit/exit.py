@@ -17,7 +17,7 @@ Prices snap to the 0.05 tick: stops down, targets up. Writes plan.json.
     python3 exit.py --stop delta         # premium stop = entry - |delta| x (spot - spot stop)
     python3 exit.py --stop price --price 120 --target 230
     python3 exit.py --entry 158.5        # you got a different price than the signal's
-    python3 exit.py --stop spot --spot-stop 22888.62 --target-r 2 --breakeven 0.5 --trail candle
+    python3 exit.py --stop spot --spot-stop 22888.62 --target-r 2 --breakeven 0.5 --trail atr --trail-atr 1.5
                                          # liquidity sweeps: breakeven at +1R, then the NIFTY stop
                                          # follows the previous 5-min candle; the 2R target is only
                                          # a reference (no resting sell)
@@ -58,7 +58,7 @@ def spot_stop_level(entry, rule):
 
 
 def plan(entry, cfg, stop=None, pct=None, price=None, spot_stop=None, target_r=None, target=None, entry_px=None,
-         breakeven=None, flat_by=None, min_stop=None, trail=None, trail_buffer=0.0):
+         breakeven=None, flat_by=None, min_stop=None, trail=None, trail_buffer=0.0, trail_atr=1.5):
     """The plan, no I/O. Raises ExitError with the reason when it does not hold up.
 
     stop='spot' (the playbook's default) puts the stop on NIFTY itself: a 5-minute bar
@@ -162,13 +162,15 @@ def plan(entry, cfg, stop=None, pct=None, price=None, spot_stop=None, target_r=N
     elif breakeven:
         raise ExitError("--breakeven works with --stop spot (the breakeven stop sits on NIFTY)")
     if trail:
-        if trail != "candle":
-            raise ExitError("--trail wants candle")
+        if trail not in ("candle", "atr"):
+            raise ExitError("--trail wants atr or candle")
         if stop != "spot" or not out.get("be_level"):
-            raise ExitError("--trail candle needs --stop spot and --breakeven (the trail starts at breakeven)")
+            raise ExitError("--trail needs --stop spot and --breakeven (the trail starts at breakeven)")
         if trail_buffer < 0:
             raise ExitError("--trail-buffer wants points, 0 or more")
-        out["trail"], out["trail_buffer"] = trail, float(trail_buffer)
+        if trail_atr <= 0:
+            raise ExitError("--trail-atr wants a number above 0")
+        out["trail"], out["trail_buffer"], out["trail_atr"] = trail, float(trail_buffer), float(trail_atr)
         out["target_rule"] = "no resting target: the %s level is a reference" % out["target_rule"]
     return out
 
@@ -186,7 +188,9 @@ def main(argv=None):
     ap.add_argument("--entry", type=float, help="your entry premium, if not the signal's")
     ap.add_argument("--breakeven", help="with --stop spot: move the stop to the entry once NIFTY covers this "
                                         "share of the target distance (0.5), or off")
-    ap.add_argument("--trail", choices=("candle",), help="with --stop spot and --breakeven: after breakeven the NIFTY "
+    ap.add_argument("--trail-atr", type=float, default=1.5, help="with --trail atr: the stop sits this many 5-min "
+                                                                 "ATRs behind the best price since the entry")
+    ap.add_argument("--trail", choices=("atr", "candle"), help="with --stop spot and --breakeven: after breakeven the NIFTY "
                                                           "stop follows the previous 5-min candle; no resting target")
     ap.add_argument("--trail-buffer", type=float, default=0.0, help="with --trail candle: points of space below the "
                                                                     "previous candle's low (CE) / above its high (PE)")
@@ -207,7 +211,7 @@ def main(argv=None):
         cfg = N.config()
         be = None if a.breakeven is None else (0 if a.breakeven.lower() in ("off", "none", "0") else float(a.breakeven))
         pl = plan(entry, cfg, a.stop, a.pct, a.price, a.spot_stop, a.target_r, a.target, a.entry, be, a.flat_by,
-                  a.min_stop, a.trail, a.trail_buffer)
+                  a.min_stop, a.trail, a.trail_buffer, a.trail_atr)
         rec = dict(entry)
         rec.update({"plan": pl, "planned_at": N.stamp(N.now_ist())})
         if rec["plan"]["rr"] < cfg["min_rr"]:
@@ -235,10 +239,12 @@ def main(argv=None):
                 N.num(pl["target"]), N.num(pl["target"] - pl["entry"]), pl["target_rule"], N.num(pl["spot_target"]),
                 pl["rr"]))
         if pl.get("trail"):
+            how = ("the best NIFTY price since the entry %s %g x ATR(5m)" % (
+                "minus" if entry["side"] == "CE" else "plus", pl["trail_atr"]) if pl["trail"] == "atr" else
+                "its %s %s %g pts" % ("low" if entry["side"] == "CE" else "high", "minus" if entry["side"] == "CE"
+                                      else "plus", pl["trail_buffer"]))
             print("  trail     once NIFTY touches %s (+1R) the stop moves to the entry %s, then after each 5-min candle "
-                  "to its %s %s %g pts if that is further in your favour" % (
-                      N.num(pl["be_level"]), N.num(pl["spot_entry"]), "low" if entry["side"] == "CE" else "high",
-                      "minus" if entry["side"] == "CE" else "plus", pl["trail_buffer"]))
+                  "to %s, if that is further in your favour" % (N.num(pl["be_level"]), N.num(pl["spot_entry"]), how))
         elif pl["breakeven"]:
             print("  breakeven once NIFTY touches %s (%.0f%% of the way), the stop moves to the entry %s" % (
                 N.num(pl["be_level"]), 100 * pl["breakeven"], N.num(pl["spot_entry"])))

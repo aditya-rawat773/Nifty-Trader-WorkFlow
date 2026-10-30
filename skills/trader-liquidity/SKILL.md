@@ -153,23 +153,31 @@ Pre-registered and frozen before the run. Spot NIFTY, one trade at a time, ₹84
 
 The stop starts beyond the sweep, as above. Then:
 1. When NIFTY reaches **+1R**, the stop moves to the **entry**.
-2. From then on, after every closed 5-minute candle, the stop moves to that candle's **low minus 5 points** (long) or **high plus 5 points** (short), if that's further in the trade's favour. It never moves back. The 5 points of space is the rule `sweep_trail_buffer`, so a tiny dip under the last low doesn't end the trade.
+2. From then on, after every closed 5-minute candle, the stop moves to **the best price since the entry − 1.5 × ATR(14) of the 5-minute candles** (long; + for a short), if that's further in the trade's favour. It never moves back. This is the rule `sweep_trail_style` "atr" with `sweep_trail_atr` 1.5; on a normal day that's about 25–35 points of room.
 3. There's **no target**. The trade ends when a candle touches the stop (named "stop", "breakeven" or "trail") or at the last close before 15:15.
+
+`sweep_trail_style` "candle" is the earlier trail: the previous candle's low − `sweep_trail_buffer` (5 points).
+
+**Why ATR:** nine exits were compared on May 2024 – Oct 2026 (spot, the live rules, through `liquidity.read`).
+
+| exit | early period (not tuned on) | 2.5 years total |
+| --- | --- | --- |
+| **ATR trail** | **−0.015R** | **+4.5R** |
+| candle trail | −0.073R | −18.3R |
+| fixed 2R target | −0.105R | −30.3R |
+
+The ATR trail also had the smallest drawdown (−25R). It is still about zero (t 0.1), not a proven edge.
 
 **On the chart:**
 - The position box's green zone is the +1R breakeven trigger.
 - An amber dashed line shows where the stop has trailed to, or where it went out.
-- The label reads e.g. "breakeven at 22,963 (+1R), then trail 5 pts behind the previous candle -> trailing stop hit in the 12:10 candle (+4.3R)".
+- The label reads e.g. "breakeven at 22,963 (+1R), then trail 1.5 ATR(5m) behind the best price -> trailing stop hit in the 12:10 candle (+4.3R)".
 
 **Paper trades:**
-- `/trader-exit --breakeven 0.5 --trail candle --trail-buffer 5` plans it.
-- The broker moves the NIFTY stop the same way, bar by bar, and never sells at the 2R reference.
+- `/trader-exit --breakeven 0.5 --trail atr --trail-atr 1.5` plans it.
+- The broker moves the NIFTY stop the same way, bar by bar, with ATR(14) of the day's 5-minute NIFTY candles, and never sells at the 2R reference.
 
-**Examples:**
-- 30 Oct, 10:15 long: with no space it went out at +2.54R on a 0.7-point dip; with 5 points it stayed in to +4.33R.
-- 19 Oct, 12:55 long: with no space it went out at +0.03R. With 5 points it went back to the entry (0R). The fixed 2R target lost 1R.
-
-Not tested for P&L.
+**Example:** 28 Oct, 10:20 long. The candle trail went out at +0.66R on a 10-point dip; the ATR trail rode the rally to +6.52R.
 
 ## Stop limit (rule `sweep_max_stop`: 40 points by default, 0 = none)
 

@@ -104,7 +104,7 @@ def size(plan_rec, cfg, led, day, want_lots=None):
         "bid": plan_rec["premium"].get("bid"), "ask": plan_rec["premium"].get("ask"),
         "setup": plan_rec.get("setup"), "stop_on": pl.get("stop_on", "premium"), "spot_entry": pl.get("spot_entry"),
         "spot_target": pl.get("spot_target"), "breakeven": pl.get("breakeven"), "be_level": pl.get("be_level"), "trail": pl.get("trail"),
-        "trail_buffer": pl.get("trail_buffer"),
+        "trail_buffer": pl.get("trail_buffer"), "trail_atr": pl.get("trail_atr"),
     }
     return order, limits, {"loss_today": loss_today, "open_risk": st["open_risk"], "room": room}
 
@@ -131,8 +131,9 @@ def cmd_size(a):
             N.num(order["spot_stop"]), N.num(order["stop"]),
             "no resting target (2R reference %s)" % N.num(order["target"]) if order.get("trail") else
             "target %s" % N.num(order["target"]),
-            " / breakeven at NIFTY %s%s" % (N.num(order["be_level"]), ", then trail the previous 5-min candle"
-                                            if order.get("trail") else "") if order["be_level"] else "", order["flat_by"]))
+            " / breakeven at NIFTY %s%s" % (N.num(order["be_level"]), (", then trail %g ATR(5m) behind the best price" % (
+                order.get("trail_atr") or 1.5) if order.get("trail") == "atr" else ", then trail the previous 5-min candle")
+                if order.get("trail") else "") if order["be_level"] else "", order["flat_by"]))
     else:
         print("  stop %s / target %s%s / flat by %s IST" % (
             N.num(order["stop"]), N.num(order["target"]),

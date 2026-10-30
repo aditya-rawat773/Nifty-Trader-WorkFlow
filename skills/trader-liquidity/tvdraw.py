@@ -161,8 +161,7 @@ def spec(o, trades=()):
         at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
         outside = bool(w) and not w[0] <= at <= w[1]
         strong = " [%s]" % st["strength"] if st.get("strength") else ""
-        exit_ = ("breakeven at %s (+1R), then trail %g pts behind the previous candle" % (
-            "{:,.0f}".format(st["be_level"]), st["trail_buffer"]) if trail else
+        exit_ = ("breakeven at %s (+1R), then %s" % ("{:,.0f}".format(st["be_level"]), st["trail_text"]) if trail else
                  "target %s" % "{:,.0f}".format(st["target"]))
         if live:                                              # a confirmed setup: where to enter, right now
             text = "SETUP %s %s%s: enter at the %s candle's close %s (%s:00), stop %s, %s" % (

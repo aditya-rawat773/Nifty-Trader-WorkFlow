@@ -63,10 +63,10 @@ Run these in order. Stop at the first error and show it to the user; never work 
    - It refuses if no setup is live, or a paper position is already open (one trade at a time, as tested).
    - It writes `entry.json`: the contract `/trader-entry` would pick, at the live ask.
    - It prints the next four commands with the exact stop. Run them as printed:
-3. **Exit plan:** `exit.py --stop spot --spot-stop <stop> --target-r 2 --breakeven 0.5 --trail candle --trail-buffer 5`. This is the trailing exit (rule `sweep_exit` "trail"; `entry` prints the exact command).
+3. **Exit plan:** `exit.py --stop spot --spot-stop <stop> --target-r 2 --breakeven 0.5 --trail atr --trail-atr 1.5`. This is the trailing exit (rule `sweep_exit` "trail"; `entry` prints the exact command).
    - The stop sits on NIFTY.
    - At +1R the stop moves to the entry.
-   - After each 5-minute candle it moves to that candle's low minus 5 points (CE) or high plus 5 points (PE), whenever that's further in your favour.
+   - After each 5-minute candle it moves to the best NIFTY price since the entry minus 1.5 × ATR(5m) (CE), or plus it (PE), whenever that's further in your favour.
    - There's no resting target; the 2R level is shown for reference only.
    - Flat by 15:15.
    - With `sweep_exit` "target", the command has no `--breakeven`/`--trail` and puts a resting premium target at 2R instead.

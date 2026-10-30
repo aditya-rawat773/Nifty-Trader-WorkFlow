@@ -551,11 +551,21 @@ class PlaybookOrders(unittest.TestCase):
         self.assertEqual(self.walk(ib, ob)[0][0], "target")                    # without the trail: the resting target
         hit, _, state = self.walk(ib, ob, trail="candle", buffer=5)             # 5 pts of space: 1135, the 1138 dip holds
         self.assertEqual((hit[0], hit[2], state["stop_spot"]), ("trail", at("09:50"), 1135))
+        # the ATR trail on the broker: 1.5 ATR(5m) under the best NIFTY price, ATR as ta.atr computes it
+        ib = ohlc([(1120, 1123, 1117, 1120)] * 3 + [(1121, 1152, 1118, 1148), (1148, 1175, 1146, 1172),
+                                                     (1172, 1173, 1150, 1152)] + flat)
+        ob = ohlc([(100, 101, 99, 100)] * 3 + [(100, 120, 99, 118), (118, 131, 117, 130), (130, 131, 118, 119)] +
+                  [(119, 120, 118, 119)] * 60)
+        hit, _, state = self.walk(ib, ob, trail="atr")
+        self.assertEqual((hit[0], hit[2]), ("trail", at("09:45")))
+        self.assertAlmostEqual(state["stop_spot"], 1175 - 1.5 * ta.atr(ib)[4], places=6)
         pl = exitp.plan(PB_ENTRY, CFG, trail="candle")
         self.assertEqual(pl["trail"], "candle")
         self.assertTrue(pl["target_rule"].startswith("no resting target"))
         with self.assertRaises(exitp.ExitError):
             exitp.plan(PB_ENTRY, CFG, breakeven=0, trail="candle")             # the trail starts at breakeven
+        self.assertEqual((exitp.plan(PB_ENTRY, CFG, trail="atr")["trail"], exitp.plan(PB_ENTRY, CFG, trail="atr")["trail_atr"]),
+                         ("atr", 1.5))
 
 
 def walk_days(n=40, seed=7, start=datetime.date(2026, 8, 3), with_fut=False):
@@ -818,7 +828,8 @@ class Liquidity(unittest.TestCase):
         """The rule as frozen: the 15m trend filter off (the bias tests switch it on)."""
         for d in (N.DEFAULTS, CFG):
             p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False, "sweep_max_stop": 0, "sweep_overlap": "all",
-                                    "sweep_exit": "target", "sweep_htf_labels": False, "sweep_weak_pools": False})
+                                    "sweep_exit": "target", "sweep_htf_labels": False, "sweep_weak_pools": False,
+                                    "sweep_trail_style": "candle"})
             p.start()
             self.addCleanup(p.stop)
 
@@ -1081,6 +1092,22 @@ class Liquidity(unittest.TestCase):
         short = T.outcome(ohlc([(100, 101, 99, 100), (100, 101, 89, 90), (90, 93, 88, 92), (92, 95, 91, 94)]), 0,
                           {"dir": "short", "entry": 100.0, "risk": 10.0, "stop": 110.0}, buffer=0)
         self.assertEqual((short["why"], short["exit"]), ("trail", 93))   # short: the stop follows candle highs
+
+    def test_atr_trail_follows_the_best_price(self):
+        """Breakeven at +1R (bar 2), then the stop sits 1.5 ATR(5m) under the best price: 125 - 1.5 x 3.777."""
+        bars = ohlc([(100, 101, 99, 100), (100, 105, 98, 104), (104, 111, 103, 110), (110, 125, 108, 124),
+                     (124, 126, 118, 119), (119, 120, 105, 106)])
+        oc = liq.T.outcome(bars, 0, {"dir": "long", "entry": 100.0, "risk": 10.0, "stop": 90.0}, style="atr", atr_mult=1.5)
+        self.assertEqual((oc["why"], oc["i"]), ("trail", 4))
+        self.assertAlmostEqual(oc["exit"], 125 - 1.5 * ta.atr(bars)[3], places=6)
+        st = {"trail_style": "atr", "trail_atr": 1.5, "trail_buffer": 5}
+        self.assertEqual(liq.T.text(st), "trail 1.5 ATR(5m) behind the best price")
+        self.assertEqual(liq.T.args(st), ["--breakeven", "0.5", "--trail", "atr", "--trail-atr", "1.5"])
+        o, _ = self.read_1019("15:30", dict(N.DEFAULTS, sweep_bias="15m", sweep_strong=True, sweep_max_stop=40,
+                                            sweep_overlap="stronger", sweep_exit="trail", sweep_trail_style="atr"))
+        st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
+        self.assertEqual((st["trail_style"], st["trail_text"]), ("atr", "trail 1.5 ATR(5m) behind the best price"))
+        self.assertTrue(any("then trail 1.5 ATR(5m) behind the best price ->" in x.get("text", "") for x in liq.TV.spec(o)))
 
     def test_trailing_setups_on_the_chart(self):
         """19 Oct, 12:55 long: +1R reached, the stop trailed, out at 22,921 (vs a -1R stop with the 2R target)."""

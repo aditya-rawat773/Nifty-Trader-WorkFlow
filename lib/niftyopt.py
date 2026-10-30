@@ -87,7 +87,10 @@ DEFAULTS = {
     "sweep_overlap": "stronger",  # sweeps: a setup confirming while another is open: keep the stronger pool; "all" = keep both
     "sweep_exit": "trail",        # sweeps: "trail" = breakeven at +1R, then the stop follows the previous 5-min candle,
                                   # no target; "target" = the frozen fixed 2R target
-    "sweep_trail_buffer": 5,      # sweeps, trailing exit: points of space behind the previous candle's low / high
+    "sweep_trail_style": "atr",   # sweeps, trailing exit: "atr" = best price -+ sweep_trail_atr x ATR(5m);
+                                  # "candle" = the previous candle's low / high -+ sweep_trail_buffer
+    "sweep_trail_atr": 1.5,
+    "sweep_trail_buffer": 5,      # sweeps, trailing exit (candle style): points of space behind the previous candle
     "sweep_htf_labels": True,     # sweeps: name 15m / 45m / daily swings, this week's and last month's high / low
                                   # inside each pool (labels only; the grade does not change)
     "sweep_weak_pools": True,     # sweeps: a weak pool (one level) with a pin bar / engulfing is a setup too
@@ -1460,6 +1463,10 @@ def _cmd_config(a):
             raise NiftyError("sweep_bias must be 15m or off")
         if k == "sweep_max_stop" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
             raise NiftyError("sweep_max_stop must be points (a number), 0 for no limit")
+        if k == "sweep_trail_style" and val not in ("atr", "candle"):
+            raise NiftyError("sweep_trail_style must be atr or candle")
+        if k == "sweep_trail_atr" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0):
+            raise NiftyError("sweep_trail_atr must be a number above 0 (ATRs behind the best price)")
         if k == "sweep_trail_buffer" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
             raise NiftyError("sweep_trail_buffer must be points (a number), 0 or more")
         if k == "sweep_exit" and val not in ("trail", "target"):

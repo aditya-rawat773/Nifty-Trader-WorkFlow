@@ -119,8 +119,10 @@ def event_out(e, bars, datr, follow=S.outcome):
             st["result"] = {"why": oc["why"], "exit": round(oc["exit"], 2), "R": round(oc["R"], 2),
                             "at": bars[oc["i"]]["t"].strftime("%H:%M")}
             if getattr(follow, "func", follow) is T.outcome:  # the trailing exit: no target, a moving stop
-                st["exit_model"] = "trail"
-                st["trail_buffer"] = follow.keywords.get("buffer", T.BUFFER) if hasattr(follow, "keywords") else T.BUFFER
+                kw = getattr(follow, "keywords", {})
+                st.update(exit_model="trail", trail_style=kw.get("style", "candle"), trail_buffer=kw.get("buffer", T.BUFFER),
+                          trail_atr=kw.get("atr_mult", 1.5))
+                st["trail_text"] = T.text(st)
                 st["be_level"] = round(st["entry"] + (T.BE_R if st["dir"] == "long" else -T.BE_R) * st["risk"], 2)
                 st["result"].update(stop_now=round(oc["stop_now"], 2), armed=oc["armed"])
         o["setup"] = st
@@ -177,7 +179,10 @@ def read(d, cfg):
     strong_on = bool(cfg.get("sweep_strong", True))
     weak_ok = bool(cfg.get("sweep_weak_pools", True))       # a weak pool with a rejection candle is a setup too
     max_stop = float(cfg.get("sweep_max_stop", 40) or 0)     # points; 0 = no limit
-    follow = functools.partial(T.outcome, buffer=float(cfg.get("sweep_trail_buffer", T.BUFFER))) \
+    follow = functools.partial(T.outcome, buffer=float(cfg.get("sweep_trail_buffer", T.BUFFER)),
+                               style=cfg.get("sweep_trail_style", "atr"), lookback=int(cfg.get("sweep_trail_bars", 1)),
+                               start_r=float(cfg.get("sweep_trail_start", T.BE_R)),
+                               atr_mult=float(cfg.get("sweep_trail_atr", 1.5))) \
         if cfg.get("sweep_exit", "trail") == "trail" else S.outcome
     for k, e in enumerate(events):                            # each setup judged at its own confirming close
         if e["kind"] != "sweep" or "none" in e["setup"]:
@@ -326,7 +331,7 @@ def report(o):
         L.append("         %s / %s%s: entry %s, stop %s (%s pts%s), %s -> %s" % (
             st["dir"], st["option"], " [%s]" % st["strength"] if st.get("strength") else "", N.num(st["entry"]),
             N.num(st["stop"]), n0(st["risk"]), ", widened to the floor" if st["widened"] else "",
-            "breakeven at %s (+1R), then trail %g pts behind the previous candle" % (N.num(st["be_level"]), st["trail_buffer"])
+            "breakeven at %s (+1R), then %s" % (N.num(st["be_level"]), st["trail_text"])
             if trail else
             "target %s (2R)" % N.num(st["target"]), res))
     if o["pending"]:
@@ -343,8 +348,8 @@ def report(o):
         L += ["", "SETUP NOW (the %s sweep, still open)" % n["sweep_at"],
               "  %s NIFTY: entry %s, stop %s (%s pts), %s. Price %s." % (
                   st["dir"], N.num(st["entry"]), N.num(st["stop"]), n0(st["risk"]),
-                  "breakeven at %s (+1R), then the stop trails %g pts behind the previous 5-min candle; no target" % (
-                    N.num(st["be_level"]), st["trail_buffer"])
+                  "breakeven at %s (+1R), then %s; no target" % (
+                    N.num(st["be_level"]), st["trail_text"])
                   if st.get("exit_model") == "trail" else "target %s" % N.num(st["target"]), N.num(n["price"]))]
         c = n.get("contract")
         if c and not c.get("error"):
@@ -659,8 +664,7 @@ def make_entry(d, o, cfg, now, replay):
                  ev["at"], st["dir"], N.num(st["entry"]), N.num(st["stop"]), N.num(st["target"])),
              "next, in order (each one checks the last):",
              "  python3 %s/trader-exit/exit.py --stop spot --spot-stop %.2f --target-r 2%s" % (
-                 sk, st["stop"], " --breakeven 0.5 --trail candle --trail-buffer %g" % st["trail_buffer"]
-                 if st.get("exit_model") == "trail" else ""),
+                 sk, st["stop"], " " + " ".join(T.args(st)) if st.get("exit_model") == "trail" else ""),
              "  python3 %s/trader-budget/size.py" % sk,
              "  python3 %s/trader-risk/check.py" % sk,
              "  python3 %s/trader-broker/paper.py ticket" % sk,

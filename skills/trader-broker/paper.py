@@ -59,10 +59,12 @@ def ticket_lines(order, v):
     if order.get("stop_on") == "spot" and order.get("trail"):
         lines.append("  stop       NIFTY touches %s (sold at the bid; premium ~%s)   no resting target (2R reference %s)"
                      % (N.num(order["spot_stop"]), N.num(order["stop"]), N.num(order["target"])))
-        lines.append("  trail      once NIFTY touches %s (+1R) the stop moves to %s, then after each 5-min candle to its %s"
-                     " %s %g pts" % (N.num(order["be_level"]), N.num(order["spot_entry"]),
-                                     "low" if order["side"] == "CE" else "high", "minus" if order["side"] == "CE" else "plus",
-                                     order.get("trail_buffer") or 0))
+        how = ("the best NIFTY price since the entry %s %g x ATR(5m)" % (
+            "minus" if order["side"] == "CE" else "plus", order.get("trail_atr") or 1.5) if order.get("trail") == "atr"
+            else "its %s %s %g pts" % ("low" if order["side"] == "CE" else "high",
+                                       "minus" if order["side"] == "CE" else "plus", order.get("trail_buffer") or 0))
+        lines.append("  trail      once NIFTY touches %s (+1R) the stop moves to %s, then after each 5-min candle to %s"
+                     % (N.num(order["be_level"]), N.num(order["spot_entry"]), how))
     elif order.get("stop_on") == "spot":
         lines.append("  stop       NIFTY touches %s (sold at the bid; premium ~%s)   target %s (resting)   reward:risk %.2f"
                      % (N.num(order["spot_stop"]), N.num(order["stop"]), N.num(order["target"]), order["rr"]))
@@ -109,7 +111,8 @@ def _fill_record(order, price, when, words, cfg, v):
             "signal_time": order.get("signal_time"), "setup": order.get("setup"),
             "stop_on": order.get("stop_on", "premium"), "spot_entry": order.get("spot_entry"),
             "spot_target": order.get("spot_target"), "breakeven": order.get("breakeven"), "be_level": order.get("be_level"),
-            "trail": order.get("trail"), "trail_buffer": order.get("trail_buffer") or 0.0}
+            "trail": order.get("trail"), "trail_buffer": order.get("trail_buffer") or 0.0,
+            "trail_atr": order.get("trail_atr") or 1.5}
 
 
 def anchor_spot_order(order, fill, spot_now, cfg):
@@ -234,9 +237,10 @@ def _bar_walk(dh, pos, until, cfg):
     5-minute CLOSE through the spot stop. stop_on 'spot' (the playbook): a NIFTY bar
     TOUCHING the spot stop sells at the option's estimated price at that touch
     (interpolated within the bar, or the open on a gap); once NIFTY touches the
-    breakeven level the stop moves to the entry spot from the next bar. With trail 'candle' there
-    is no target: after breakeven, each closed NIFTY bar moves the stop to its low (CE) / high
-    (PE) when that is further in the trade's favour (the sweep trail, trail.py).
+    breakeven level the stop moves to the entry spot from the next bar. With a trail there is no
+    target: after breakeven, each closed NIFTY bar moves the stop, only in the trade's favour, to
+    the best NIFTY price since the entry -+ trail_atr x ATR(14) of the day's 5-min bars (trail
+    'atr'), or to the bar's low (CE) / high (PE) -+ trail_buffer (trail 'candle'): trail.py.
     Returns ((reason, price, time) or None, last close, {'stop_spot', 'armed'})."""
     day = N.now_ist(pos["entry_time"]).date()
     step = datetime.timedelta(minutes=5)
@@ -247,7 +251,15 @@ def _bar_walk(dh, pos, until, cfg):
     last = pos["entry"]
     spot_on = pos.get("stop_on") == "spot"
     up = pos["side"] == "CE"
-    state = {"stop_spot": pos.get("spot_stop"), "armed": False}
+    state = {"stop_spot": pos.get("spot_stop"), "armed": False, "best": pos.get("spot_entry")}
+    atr_at = {}
+    if pos.get("trail") == "atr":                     # ATR(14) of the day's 5-min NIFTY bars, as ta.atr computes it
+        seq, a = sorted(ibars.values(), key=lambda x: x["t"]), None
+        for n, x in enumerate(seq):
+            tr = x["h"] - x["l"] if not n else max(x["h"] - x["l"], abs(x["h"] - seq[n - 1]["c"]),
+                                                   abs(x["l"] - seq[n - 1]["c"]))
+            a = tr if a is None else (a * 13 + tr) / 14
+            atr_at[x["t"]] = a
     for b in obars:
         if b["t"] < start or b["t"] + step > until:   # the entry's own bar and unfinished bars are skipped
             continue
@@ -259,10 +271,15 @@ def _bar_walk(dh, pos, until, cfg):
                 return (stop_reason(pos, state), px, b["t"] + step), b["c"], state
             if not pos.get("trail") and b["h"] >= pos["target"]:
                 return ("target", max(pos["target"], b["o"]), b["t"] + step), b["c"], state
+            if ib and state.get("best") is not None:
+                state["best"] = max(state["best"], ib["h"]) if up else min(state["best"], ib["l"])
             be = pos.get("be_level")
             if be and not state["armed"] and ib and ((ib["h"] >= be) if up else (ib["l"] <= be)):
-                state = {"stop_spot": pos["spot_entry"], "armed": True}
-            if pos.get("trail") and state["armed"] and ib:   # the stop follows the bar just closed, a little behind
+                state = dict(state, stop_spot=pos["spot_entry"], armed=True)
+            if pos.get("trail") == "atr" and state["armed"] and ib:   # the best price, 1.5 ATR(5m) behind
+                lv = state["best"] - (1 if up else -1) * (pos.get("trail_atr") or 1.5) * atr_at[ib["t"]]
+                state = dict(state, stop_spot=max(state["stop_spot"], lv) if up else min(state["stop_spot"], lv))
+            elif pos.get("trail") and state["armed"] and ib:   # the stop follows the bar just closed, a little behind
                 buf = pos.get("trail_buffer") or 0.0
                 state = dict(state, stop_spot=max(state["stop_spot"], ib["l"] - buf) if up else
                              min(state["stop_spot"], ib["h"] + buf))
