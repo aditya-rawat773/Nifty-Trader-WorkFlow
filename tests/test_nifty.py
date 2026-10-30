@@ -818,7 +818,7 @@ class Liquidity(unittest.TestCase):
         """The rule as frozen: the 15m trend filter off (the bias tests switch it on)."""
         for d in (N.DEFAULTS, CFG):
             p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False, "sweep_max_stop": 0, "sweep_overlap": "all",
-                                    "sweep_exit": "target"})
+                                    "sweep_exit": "target", "sweep_htf_labels": False})
             p.start()
             self.addCleanup(p.stop)
 
@@ -1108,6 +1108,25 @@ class Liquidity(unittest.TestCase):
         self.assertEqual((kept["setup"]["entry"], kept["setup"]["stop"], "none" in kept["setup"]), (1042, 1062, False))
         same = next(x for x in liq.window_setups(ev, dict(CFG, no_entries_after="14:30")) if x["kind"] == "sweep")
         self.assertIn("none", same["setup"])
+
+    def test_higher_timeframe_levels_label_a_pool_without_regrading_it(self):
+        z = sw.zones([("PDH", 1050.0, ""), ("SWH", 1052.0, "Thu 10:00")], "BSL", 5.0)[0]
+        extra = [{"kind": "S15", "high": True, "price": 1052.0, "w": 2, "note": "Wed 11:30"},
+                 {"kind": "S45", "high": True, "price": 1052.0, "w": 3, "note": "Wed 11:30"},   # the same swing, higher
+                 {"kind": "PM", "high": True, "price": 1049.0, "w": 3, "note": ""},
+                 {"kind": "D1", "high": False, "price": 1051.0, "w": 3, "note": "22 Oct"},     # a low: not this side
+                 {"kind": "CW", "high": True, "price": 1080.0, "w": 2, "note": ""}]            # outside the zone
+        a = liq.M.annotate(z, extra, 5.0)
+        self.assertEqual(a["htf"], ["prior month high", "45m swing high Wed 11:30"])     # equal weight: longer first
+        self.assertNotIn("htf", liq.M.annotate(z, extra, 5.0, hi=1053.0))       # today already traded above both
+        self.assertEqual((a["strength"], a["tier"], a["labels"]), (z["strength"], z["tier"], z["labels"]))
+        self.assertEqual(liq.M.regrade(z, extra, 5.0)["strength"], z["strength"] + 2 + 3)   # research: 45m over SWH, PM
+        o, _ = self.read_1019("09:27", dict(CFG, sweep_htf_labels=True))
+        tagged = [z for z in o["bsl"] + o["ssl"] if z.get("htf")]
+        self.assertTrue(tagged)
+        off, _ = self.read_1019("09:27")
+        self.assertEqual([(z["lo"], z["hi"], z["tier"]) for z in o["bsl"] + o["ssl"]],
+                         [(z["lo"], z["hi"], z["tier"]) for z in off["bsl"] + off["ssl"]])   # same pools, same grades
 
     def test_bias_is_fixed_when_a_setup_confirms(self):
         """No look-ahead: each sweep's bias uses only bars up to its own close, so later bars never change it."""

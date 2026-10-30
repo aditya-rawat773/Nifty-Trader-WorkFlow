@@ -102,6 +102,14 @@ Levels within 2 × tol of the nearest one form a **zone**:
 - 1 each: PDC, day high / low, each swing, a round 100.
 - 4+ = strong, 2–3 = medium, 1 = weak.
 
+**Higher-timeframe labels** (rule `sweep_htf_labels`, on; `mtf.py`). Each pool also names the higher-timeframe levels inside it (within ± tol), e.g. "+ 45m swing high Wed 09:15" or "+ daily swing high 19 Oct". The candidates are:
+- 15m swings (last 5 sessions), 45m swings (10), daily swings (40);
+- this week's high / low; the prior month's high / low.
+
+Only levels known at today's open count, and none that price has already traded beyond today.
+
+These are **labels only**: the grade, the pools and the setups don't change. Adding their weights to the grade was tested on May 2024 – Oct 2026 and did not help: strong pools are swept back least often either way (65–68%, against 79% for weak ones), and the hour after a sweep moves about the same for every grade. So the grade marks where stops pile up, not where price is most likely to turn.
+
 **Pierce.** A bar trades beyond the zone's near edge (a gap open counts).
 
 **Sweep.** Within 6 bars of the pierce (the pierce bar included), a bar closes back beyond that edge (below a BSL zone's bottom, above an SSL zone's top). This is the "rejection / reclaim" confirmation in the notes.

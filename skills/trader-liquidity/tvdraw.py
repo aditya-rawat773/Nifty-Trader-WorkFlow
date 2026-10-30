@@ -69,6 +69,8 @@ def spec(o, trades=()):
         col = RED if z["side"] == "BSL" else GREEN
         w, ls, alpha = STYLE[z["tier"]]
         text = "%s %s  %s  (%s)" % (z["side"], _rng(z["lo"], z["hi"]), ", ".join(z["labels"][:3]), z["tier"])
+        if z.get("htf"):                                      # higher-timeframe levels inside it (labels only)
+            text += "  + " + ", ".join(z["htf"][:2])
         valign = "bottom" if z["side"] == "BSL" else "top"   # TradingView: "bottom" puts text above the line
         if z["hi"] - z["lo"] < 1:
             out.append({"shape": "horizontal_ray", "point": {"time": start, "price": z["hi"]}, "text": text,

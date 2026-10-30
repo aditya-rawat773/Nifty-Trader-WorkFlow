@@ -33,6 +33,7 @@ import tvdraw as TV  # noqa: E402
 import bias as B  # noqa: E402
 import strength as Q  # noqa: E402
 import trail as T  # noqa: E402
+import mtf as M  # noqa: E402
 
 STEP = S.STEP
 ACTIVE_BARS = 3          # a setup is "now" if its sweep confirmed within the last 3 bars and it is still open
@@ -99,7 +100,8 @@ def zone_out(z, close, datr):
     near = z["lo"] if z["side"] == "BSL" else z["hi"]
     return {"side": z["side"], "lo": round(z["lo"], 2), "hi": round(z["hi"], 2), "labels": z["labels"],
             "kinds": z["kinds"], "strength": z["strength"], "tier": z["tier"], "daily": z["daily"],
-            "dist": round(near - close, 2), "dist_atr": round((near - close) / datr, 2)}
+            "dist": round(near - close, 2), "dist_atr": round((near - close) / datr, 2),
+            **({"htf": z["htf"]} if z.get("htf") else {})}
 
 
 def event_out(e, bars, datr, follow=S.outcome):
@@ -160,6 +162,16 @@ def read(d, cfg):
     events, pending = S.scan(ctx, today) if today else ([], [])
     close = today[-1]["c"] if today else ctx["pdc"]
     bsl, ssl = S.pools_at(ctx, today, len(today))
+    if cfg.get("sweep_htf_labels", True):                    # name the higher-timeframe levels inside each pool
+        extra = M.levels(prior, day)
+
+        def tag(z, k):                                        # as of before today's bar k
+            seen = today[:k]
+            return M.annotate(z, extra, ctx["tol"], max((b["h"] for b in seen), default=None),
+                              min((b["l"] for b in seen), default=None))
+        bsl, ssl = [tag(z, len(today)) for z in bsl], [tag(z, len(today)) for z in ssl]
+        events = [dict(e, zone=tag(e["zone"], e["j"])) for e in events]
+        pending = [dict(x, zone=tag(x["zone"], x["j"])) for x in pending]
     bias_on = cfg.get("sweep_bias", "15m") == "15m"
     events = window_setups(events, cfg)
     strong_on = bool(cfg.get("sweep_strong", True))
@@ -279,7 +291,8 @@ def report(o):
             L.append("  none untaken within 2 ATR")
         for z in o[key][:5]:
             rng, lab = zone_text(z)
-            L.append("  %-13s %-6s %+5s pts (%+.2f ATR)  %s" % (rng, z["tier"], n0(z["dist"]), z["dist_atr"], lab))
+            L.append("  %-13s %-6s %+5s pts (%+.2f ATR)  %s%s" % (rng, z["tier"], n0(z["dist"]), z["dist_atr"], lab,
+                                                                  "  + " + ", ".join(z["htf"]) if z.get("htf") else ""))
     L += ["", "TODAY'S SWEEPS AND BREAKS"]
     shown = [e for e in o["events"] if e["kind"] != "pierce"]
     if not shown:
