@@ -15,28 +15,34 @@ Judged only on candles up to the confirming close, so a setup's verdict never ch
 PIN_WICK = 0.5
 
 
-def check(e, prior, today):
+def _pin(b, short):
+    rng = b["h"] - b["l"]
+    wick = b["h"] - max(b["o"], b["c"]) if short else min(b["o"], b["c"]) - b["l"]
+    return rng > 0 and wick >= PIN_WICK * rng
+
+
+def _engulf(c, p, short):
+    down = lambda b: b["c"] < b["o"]
+    up = lambda b: b["c"] > b["o"]
+    if not ((down(c) and up(p)) if short else (up(c) and down(p))):
+        return False
+    return min(c["o"], c["c"]) <= min(p["o"], p["c"]) and max(c["o"], c["c"]) >= max(p["o"], p["c"])
+
+
+def check(e, prior, today, weak_ok=False):
     """e: a confirmed sweep from sweep.scan (side, zone, j = pierce candle, i = confirming candle).
+    weak_ok (rule "sweep_weak_pools"): a weak pool also counts when the candle shows the rejection.
     -> (strong, why): the pool and pattern that make it strong, or the reason it is not."""
     short = e["side"] == "BSL"
     tier = e["zone"]["tier"]
-    if tier == "weak":
+    if tier == "weak" and not weak_ok:
         return False, "the swept pool is weak"
 
-    def pin(b):
-        rng = b["h"] - b["l"]
-        wick = b["h"] - max(b["o"], b["c"]) if short else min(b["o"], b["c"]) - b["l"]
-        return rng > 0 and wick >= PIN_WICK * rng
-
     for x in range(e["j"], e["i"] + 1):
-        if pin(today[x]):
+        if _pin(today[x], short):
             return True, "%s pool, pin bar (%s candle)" % (tier, today[x]["t"].strftime("%H:%M"))
     c = today[e["i"]]
     p = today[e["i"] - 1] if e["i"] else (prior[max(prior)][-1] if prior else None)
-    if p:
-        down = lambda b: b["c"] < b["o"]
-        up = lambda b: b["c"] > b["o"]
-        if (down(c) and up(p)) if short else (up(c) and down(p)):
-            if min(c["o"], c["c"]) <= min(p["o"], p["c"]) and max(c["o"], c["c"]) >= max(p["o"], p["c"]):
-                return True, "%s pool, engulfing (%s candle)" % (tier, c["t"].strftime("%H:%M"))
+    if p and _engulf(c, p, short):
+        return True, "%s pool, engulfing (%s candle)" % (tier, c["t"].strftime("%H:%M"))
     return False, "no rejection candle (pin bar or engulfing)"

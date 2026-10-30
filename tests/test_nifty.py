@@ -818,7 +818,7 @@ class Liquidity(unittest.TestCase):
         """The rule as frozen: the 15m trend filter off (the bias tests switch it on)."""
         for d in (N.DEFAULTS, CFG):
             p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False, "sweep_max_stop": 0, "sweep_overlap": "all",
-                                    "sweep_exit": "target", "sweep_htf_labels": False})
+                                    "sweep_exit": "target", "sweep_htf_labels": False, "sweep_weak_pools": False})
             p.start()
             self.addCleanup(p.stop)
 
@@ -986,6 +986,11 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(liq.Q.check(e, prior, today), want)
         weak = dict(e, zone=dict(e["zone"], tier="weak"))
         self.assertEqual(liq.Q.check(weak, prior, today), (False, "the swept pool is weak"))
+        ctx, today = self.day(head + [(1045, 1058, 1044, 1047)])                   # a pin bar, on a weak pool
+        e = next(x for x in sw.scan(ctx, today)[0] if x["kind"] == "sweep")
+        weak = dict(e, zone=dict(e["zone"], tier="weak"))
+        self.assertEqual(liq.Q.check(weak, prior, today, weak_ok=True), (True, "weak pool, pin bar (09:25 candle)"))
+        self.assertEqual(liq.Q.check(weak, prior, today), (False, "the swept pool is weak"))
 
     def test_only_strong_setups_are_drawn_or_rung(self):
         """19 Oct, the trend filter off: the 09:20 PDH short has no rejection candle and the 13:40 pool is weak."""
@@ -997,7 +1002,7 @@ class Liquidity(unittest.TestCase):
         self.assertEqual(by[("13:40", "SSL")]["setup"], {"none": "not strong: the swept pool is weak"})
         texts = [s.get("text", "") for s in liq.TV.spec(o)]
         self.assertFalse(any(t.startswith(("BSL swept 09:20", "SHORT", "SSL swept 13:40")) for t in texts), texts)
-        self.assertTrue(any(t.startswith("LONG (CE) setup [strong: medium pool, pin bar (09:15 candle)], not taken")
+        self.assertTrue(any(t.startswith("LONG (CE) setup [medium pool, pin bar (09:15 candle)], not taken")
                             for t in texts), texts)
         rang = [t for t, _, ring in liq.new_events(o, set()) if ring]
         self.assertEqual(rang.count("NIFTY buy-side SWEEP confirmed"), 0)
@@ -1019,7 +1024,7 @@ class Liquidity(unittest.TestCase):
                          "against the 15m downtrend (BOS, Mon 11:30 candle): the swept pool is weak")
         texts = [s.get("text", "") for s in liq.TV.spec(o)]
         self.assertIn("15m downtrend (BOS, Mon 11:30 candle): longs are against it", texts)
-        self.assertTrue(any(t.startswith("LONG (CE) setup [strong: strong pool, pin bar (12:55 candle), against") for t in texts))
+        self.assertTrue(any(t.startswith("LONG (CE) setup [strong pool, pin bar (12:55 candle), against") for t in texts))
         early, _ = self.read_1019("09:21", both)                  # PDH + prior week high pierced against the uptrend
         self.assertTrue(any(s.get("text", "").startswith("WATCH: SHORT (PE)") for s in liq.TV.spec(early)))
 

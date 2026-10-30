@@ -191,7 +191,7 @@ The other is hidden, with the reason: "the 12:55 setup (pool 5) was still open",
 
 The sweep notes ask for a level many traders can see and a visible rejection there (`strength.py`). A setup counts only when both hold:
 
-- **Pool:** the swept pool is graded medium or strong (PDH / PDL / PDC, prior week, equal highs or lows, several levels together). A weak pool, such as one swing or one round number, is not enough, and gets no WATCH box.
+- **Pool:** any graded pool. A weak pool (one swing, one round number) counts too, under rule `sweep_weak_pools`, on since 30 Oct. Weak pools are the ones swept back most often (79%, May 2024 – Oct 2026). With `sweep_weak_pools=false`, only medium or strong pools count, and a weak pool gets no WATCH box.
 - **Rejection candle**, between the candle that pierced the pool and the one that closed back:
   - **pin bar:** the wick on the swept side is at least half the candle's range;
   - **engulfing:** the confirming candle closes in the trade direction and its body covers the body of the candle before it, which went the other way.

@@ -90,6 +90,7 @@ DEFAULTS = {
     "sweep_trail_buffer": 5,      # sweeps, trailing exit: points of space behind the previous candle's low / high
     "sweep_htf_labels": True,     # sweeps: name 15m / 45m / daily swings, this week's and last month's high / low
                                   # inside each pool (labels only; the grade does not change)
+    "sweep_weak_pools": True,     # sweeps: a weak pool (one level) with a pin bar / engulfing is a setup too
     "sweep_max_stop": 40,         # sweeps: no setup if the NIFTY stop is more than this many points away; 0 = no limit
     "flat_by": "15:15",
     "min_premium": 20,
@@ -1465,7 +1466,7 @@ def _cmd_config(a):
             raise NiftyError("sweep_exit must be trail or target")
         if k == "sweep_overlap" and val not in ("stronger", "all"):
             raise NiftyError("sweep_overlap must be stronger or all")
-        if k in ("sweep_strong", "sweep_htf_labels") and not isinstance(val, bool):
+        if k in ("sweep_strong", "sweep_htf_labels", "sweep_weak_pools") and not isinstance(val, bool):
             raise NiftyError("%s must be true or false" % k)
         if k == "pdh_max_attempts" and not (isinstance(val, int) and not isinstance(val, bool) and val >= 0):
             raise NiftyError("pdh_max_attempts must be a whole number, 0 for no limit")

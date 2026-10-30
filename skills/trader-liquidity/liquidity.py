@@ -175,6 +175,7 @@ def read(d, cfg):
     bias_on = cfg.get("sweep_bias", "15m") == "15m"
     events = window_setups(events, cfg)
     strong_on = bool(cfg.get("sweep_strong", True))
+    weak_ok = bool(cfg.get("sweep_weak_pools", True))       # a weak pool with a rejection candle is a setup too
     max_stop = float(cfg.get("sweep_max_stop", 40) or 0)     # points; 0 = no limit
     follow = functools.partial(T.outcome, buffer=float(cfg.get("sweep_trail_buffer", T.BUFFER))) \
         if cfg.get("sweep_exit", "trail") == "trail" else S.outcome
@@ -185,7 +186,7 @@ def read(d, cfg):
             events[k] = dict(e, setup={"none": "stop %.0f pts away, over the %g-pt limit" % (e["setup"]["risk"], max_stop)},
                              weak=True)
             continue
-        ok, why = Q.check(e, prior, today) if strong_on else (True, None)
+        ok, why = Q.check(e, prior, today, weak_ok) if strong_on else (True, None)
         if bias_on:                                           # with the 15m trend
             b = B.at(prior, today, e["i"])
             if not B.allows(b, e["setup"]["dir"]):
@@ -230,7 +231,7 @@ def read(d, cfg):
         up = z["side"] == "BSL"
         if bias_on and not B.allows(cur, "short" if up else "long") and not strong_on:
             continue                                          # its sweep would be against the trend: no WATCH
-        if strong_on and z["tier"] == "weak":
+        if strong_on and z["tier"] == "weak" and not weak_ok:
             continue                                          # a weak pool never gives a strong setup
         if max_stop and abs(x["ext"] - x["confirm_level"]) + S.BUF_ATR * datr > max_stop:
             continue                                          # the stop would already be over the limit
@@ -323,7 +324,7 @@ def report(o):
                "open": "open, %+.1fR now%s" % (r["R"], ", stop trailed to %s" % N.num(r["stop_now"])
                                                 if trail and r.get("armed") else "")}[r["why"]]
         L.append("         %s / %s%s: entry %s, stop %s (%s pts%s), %s -> %s" % (
-            st["dir"], st["option"], " [strong: %s]" % st["strength"] if st.get("strength") else "", N.num(st["entry"]),
+            st["dir"], st["option"], " [%s]" % st["strength"] if st.get("strength") else "", N.num(st["entry"]),
             N.num(st["stop"]), n0(st["risk"]), ", widened to the floor" if st["widened"] else "",
             "breakeven at %s (+1R), then trail %g pts behind the previous candle" % (N.num(st["be_level"]), st["trail_buffer"])
             if trail else
@@ -521,7 +522,7 @@ def new_events(o, seen):
         elif e["kind"] == "sweep":
             st = e["setup"]
             plan = ("no setup: " + st["none"]) if "none" in st else "%s / %s%s: entry %s, stop %s, %s" % (
-                st["dir"], st["option"], " [strong: %s]" % st["strength"] if st.get("strength") else "",
+                st["dir"], st["option"], " [%s]" % st["strength"] if st.get("strength") else "",
                 N.num(st["entry"]), N.num(st["stop"]),
                 "breakeven at %s, then trail" % N.num(st["be_level"]) if st.get("exit_model") == "trail" else
                 "target %s" % N.num(st["target"]))

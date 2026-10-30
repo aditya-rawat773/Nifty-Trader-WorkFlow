@@ -160,7 +160,7 @@ def spec(o, trades=()):
                         "overrides": {"linecolor": amber, "linewidth": 2, "linestyle": 2}})
         at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
         outside = bool(w) and not w[0] <= at <= w[1]
-        strong = " [strong: %s]" % st["strength"] if st.get("strength") else ""
+        strong = " [%s]" % st["strength"] if st.get("strength") else ""
         exit_ = ("breakeven at %s (+1R), then trail %g pts behind the previous candle" % (
             "{:,.0f}".format(st["be_level"]), st["trail_buffer"]) if trail else
                  "target %s" % "{:,.0f}".format(st["target"]))
