@@ -161,10 +161,10 @@ The sweep notes ask for a level many traders can see and a visible rejection the
 The notes have no trend step: every pool is judged on its own, so a range day gives a short at its top and a long at its bottom, back to back. The filter keeps only setups with the 15m trend (`bias.py`):
 
 - **Trend:** the direction of the last 15m break of structure, the trader-analysis definition. A 15m candle closes beyond the last confirmed, unbroken fractal swing: with the trend that's a BOS, against it a CHoCH. Only a CHoCH flips it, as the ICT notes define it.
-- **Rule:** an uptrend allows only longs (sell-side sweeps), a downtrend only shorts (buy-side sweeps).
+- **Rule:** an uptrend allows longs (sell-side sweeps), a downtrend shorts (buy-side sweeps). With strong setups on (below), a sweep against the trend is allowed only from a pool graded **strong** with a pin bar or engulfing candle, e.g. "[strong: strong pool, pin bar (12:55 candle), against the 15m downtrend (…)]". The reason it's hidden otherwise is shown, e.g. "against the 15m uptrend (…): the pool is medium, not strong".
 - **Data:** 6 prior sessions plus today up to the confirming candle, complete 15m candles only. A setup's verdict never changes later.
 - **Hidden completely:** a sweep against the trend is not drawn (no box, label, marker or WATCH) and not alerted, and `entry` refuses it. The text read still lists it as "no setup: against the 15m uptrend (…)", and the job logs each trend change.
-- **On the chart:** one label above the session, e.g. "15m uptrend (BOS, Thu 13:45 candle): longs only".
+- **On the chart:** one label above the session, e.g. "15m uptrend (BOS, Thu 13:45 candle): longs; shorts only from a strong pool with a rejection candle" ("longs only" when strong setups are off).
 
 **Tested** (research/SWEEP-BIAS-PLAN.md, research/sweep-bias.md). This was chosen after one live day, so it isn't a clean pre-registration.
 

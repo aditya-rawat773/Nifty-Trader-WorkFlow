@@ -149,13 +149,18 @@ def read(d, cfg):
     for k, e in enumerate(events):                            # each setup judged at its own confirming close
         if e["kind"] != "sweep" or "none" in e["setup"]:
             continue
+        ok, why = Q.check(e, prior, today) if strong_on else (True, None)
         if bias_on:                                           # with the 15m trend
             b = B.at(prior, today, e["i"])
             if not B.allows(b, e["setup"]["dir"]):
-                events[k] = dict(e, setup={"none": "against the " + B.text(b)}, against=True)
+                if strong_on and ok and e["zone"]["tier"] == "strong":   # against it: only from a strong pool
+                    events[k] = dict(e, setup=dict(e["setup"], strength="%s, against the %s" % (why, B.text(b))))
+                    continue
+                miss = ("the pool is %s, not strong" % e["zone"]["tier"]) if e["zone"]["tier"] != "strong" else why
+                events[k] = dict(e, setup={"none": "against the " + B.text(b) + (": " + miss if strong_on else "")},
+                                 against=True)
                 continue
         if strong_on:                                         # a medium / strong pool and a rejection candle
-            ok, why = Q.check(e, prior, today)
             events[k] = dict(e, setup=dict(e["setup"], strength=why)) if ok else \
                 dict(e, setup={"none": "not strong: " + why}, weak=True)
     cur = B.at(prior, today, len(today) - 1)
@@ -172,7 +177,7 @@ def read(d, cfg):
     for x in pending:
         z = x["zone"]
         up = z["side"] == "BSL"
-        if bias_on and not B.allows(cur, "short" if up else "long"):
+        if bias_on and not B.allows(cur, "short" if up else "long") and not (strong_on and z["tier"] == "strong"):
             continue                                          # its sweep would be against the trend: no WATCH
         if strong_on and z["tier"] == "weak":
             continue                                          # a weak pool never gives a strong setup

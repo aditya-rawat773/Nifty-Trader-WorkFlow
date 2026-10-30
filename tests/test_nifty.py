@@ -984,6 +984,24 @@ class Liquidity(unittest.TestCase):
         early, _ = self.read_1019("09:21", dict(CFG, sweep_strong=True))           # PDH pierced: WATCH says what it needs
         self.assertTrue(any(s.get("text", "").endswith("with a pin bar or engulfing candle") for s in liq.TV.spec(early)))
 
+    def test_against_the_trend_only_from_a_strong_pool_with_rejection(self):
+        """19 Oct, both filters on: the 12:55 sell-side sweep (strong pool, pin bar) is kept against the downtrend."""
+        both = dict(CFG, sweep_bias="15m", sweep_strong=True)
+        o, _ = self.read_1019("15:30", both)
+        by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
+        self.assertEqual(by[("12:55", "SSL")]["setup"]["strength"],
+                         "strong pool, pin bar (12:55 candle), against the 15m downtrend (BOS, Mon 11:30 candle)")
+        self.assertEqual(by[("09:20", "BSL")]["setup"]["none"],                   # strong pool, but no rejection candle
+                         "against the 15m uptrend (CHoCH, Fri 15:15 candle): no rejection candle (pin bar or engulfing)")
+        self.assertEqual(by[("09:30", "SSL")]["setup"]["none"],
+                         "against the 15m downtrend (CHoCH, Mon 09:15 candle): the pool is medium, not strong")
+        texts = [s.get("text", "") for s in liq.TV.spec(o)]
+        self.assertIn("15m downtrend (BOS, Mon 11:30 candle): shorts; longs only from a strong pool with a rejection candle",
+                      texts)
+        self.assertTrue(any(t.startswith("LONG (CE) setup [strong: strong pool, pin bar (12:55 candle), against") for t in texts))
+        early, _ = self.read_1019("09:21", both)                  # PDH + prior week high (strong) pierced against the uptrend
+        self.assertTrue(any(s.get("text", "").startswith("WATCH: SHORT (PE)") for s in liq.TV.spec(early)))
+
     def test_bias_is_fixed_when_a_setup_confirms(self):
         """No look-ahead: each sweep's bias uses only bars up to its own close, so later bars never change it."""
         on = dict(CFG, sweep_bias="15m")
