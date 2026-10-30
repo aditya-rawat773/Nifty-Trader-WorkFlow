@@ -795,6 +795,13 @@ LIQ_PREV = [(1030, 1035, 1025, 1030)] * 20 + [(1030, 1050, 1025, 1032)] + [(1030
 class Liquidity(unittest.TestCase):
     D0 = datetime.date(2026, 10, 21)
 
+    def setUp(self):
+        """The rule as frozen: the 15m trend filter off (the bias tests switch it on)."""
+        for d in (N.DEFAULTS, CFG):
+            p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False})
+            p.start()
+            self.addCleanup(p.stop)
+
     def day(self, rows):
         days = {self.D0: ohlc(LIQ_PREV, day=self.D0)}
         today = ohlc(rows)
@@ -916,13 +923,80 @@ class Liquidity(unittest.TestCase):
         week = [b for x in d["prior"] if datetime.date(2026, 10, 12) <= x <= datetime.date(2026, 10, 16) for b in d["prior"][x]]
         self.assertEqual(ctx["pwh"], max(b["h"] for b in week))                         # the week of 12-16 Oct, not 5-9 Oct
 
-    def read_1019(self, hhmm="09:27"):
+    def read_1019(self, hhmm="09:27", cfg=None):
         days = fixture_days()
         d = datetime.date(2026, 10, 19)
         prior = {x: v for x, v in days.items() if x < d}
         today = [b for b in days[d] if b["t"] + datetime.timedelta(minutes=5) <= at(hhmm, d)]
         dd = {"day": d, "now": at(hhmm, d), "prior": prior, "today": today, "dh": None, "offline": "test", "live": False}
-        return liq.read(dd, CFG)[0], dd
+        return liq.read(dd, cfg or CFG)[0], dd
+
+    def test_bias_hides_setups_against_the_15m_trend(self):
+        """19 Oct: the 15m trend is up (CHoCH on Fri's 15:15 candle), so the 09:20 PDH sweep's short is hidden."""
+        on = dict(CFG, sweep_bias="15m")
+        o, _ = self.read_1019("09:27", on)
+        self.assertEqual((o["bias"]["trend"], o["bias"]["kind"]), ("up", "CHoCH"))
+        bsl = next(e for e in o["events"] if e["kind"] == "sweep" and e["side"] == "BSL")
+        self.assertTrue(bsl["against"])
+        self.assertEqual(bsl["setup"], {"none": "against the 15m uptrend (CHoCH, Fri 15:15 candle)"})
+        self.assertEqual(o["now"]["setup"]["dir"], "long")                    # the 09:15 long is still the live setup
+        sp = liq.TV.spec(o)
+        texts = [s.get("text", "") for s in sp]
+        self.assertFalse(any(s["shape"] == "short_position" for s in sp))
+        self.assertFalse(any(t.startswith(("BSL swept", "WATCH: SHORT", "SHORT")) for t in texts), texts)
+        self.assertIn("15m uptrend (CHoCH, Fri 15:15 candle): longs only", texts)
+        self.assertFalse(any(ring and "buy-side" in t for t, _, ring in liq.new_events(o, set())))
+        early, _ = self.read_1019("09:21", on)                                 # the PDH pierce: no WATCH for a short
+        self.assertFalse(any(s.get("text", "").startswith("WATCH: SHORT") for s in liq.TV.spec(early)))
+        self.assertEqual(early["pending"], [])
+        off, _ = self.read_1019("09:27")
+        self.assertIn("SETUP SHORT", " ".join(s.get("text", "") for s in liq.TV.spec(off)))   # off: the frozen rule
+
+    def test_strong_needs_a_seen_pool_and_a_rejection_candle(self):
+        prior = {self.D0: ohlc(LIQ_PREV, day=self.D0)}
+        head = [(1032, 1040, 1028, 1038), (1038, 1046, 1036, 1045)]
+        cases = (([(1045, 1058, 1044, 1055), (1055, 1057, 1040, 1042)], (True, "medium pool, engulfing (09:30 candle)")),
+                 ([(1045, 1058, 1044, 1047)], (True, "medium pool, pin bar (09:25 candle)")),        # one-candle sweep
+                 ([(1045, 1058, 1044, 1055), (1052, 1054, 1045, 1048)],
+                  (False, "no rejection candle (pin bar or engulfing)")))
+        for rows, want in cases:
+            ctx, today = self.day(head + rows)
+            e = next(x for x in sw.scan(ctx, today)[0] if x["kind"] == "sweep")
+            self.assertEqual(e["zone"]["tier"], "medium")
+            self.assertEqual(liq.Q.check(e, prior, today), want)
+        weak = dict(e, zone=dict(e["zone"], tier="weak"))
+        self.assertEqual(liq.Q.check(weak, prior, today), (False, "the swept pool is weak"))
+
+    def test_only_strong_setups_are_drawn_or_rung(self):
+        """19 Oct, the trend filter off: the 09:20 PDH short has no rejection candle and the 13:40 pool is weak."""
+        o, _ = self.read_1019("15:30", dict(CFG, sweep_strong=True))
+        by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
+        self.assertEqual(by[("09:15", "SSL")]["setup"]["strength"], "medium pool, pin bar (09:15 candle)")
+        self.assertEqual(by[("09:20", "BSL")]["setup"], {"none": "not strong: no rejection candle (pin bar or engulfing)"})
+        self.assertTrue(by[("09:20", "BSL")]["weak"])
+        self.assertEqual(by[("13:40", "SSL")]["setup"], {"none": "not strong: the swept pool is weak"})
+        texts = [s.get("text", "") for s in liq.TV.spec(o)]
+        self.assertFalse(any(t.startswith(("BSL swept 09:20", "SHORT", "SSL swept 13:40")) for t in texts), texts)
+        self.assertTrue(any(t.startswith("LONG (CE) setup [strong: medium pool, pin bar (09:15 candle)], not taken")
+                            for t in texts), texts)
+        rang = [t for t, _, ring in liq.new_events(o, set()) if ring]
+        self.assertEqual(rang.count("NIFTY buy-side SWEEP confirmed"), 0)
+        early, _ = self.read_1019("09:21", dict(CFG, sweep_strong=True))           # PDH pierced: WATCH says what it needs
+        self.assertTrue(any(s.get("text", "").endswith("with a pin bar or engulfing candle") for s in liq.TV.spec(early)))
+
+    def test_bias_is_fixed_when_a_setup_confirms(self):
+        """No look-ahead: each sweep's bias uses only bars up to its own close, so later bars never change it."""
+        on = dict(CFG, sweep_bias="15m")
+        late, dd = self.read_1019("15:30", on)
+        for e in late["events"]:
+            if e["kind"] != "sweep":
+                continue
+            at_close, _ = self.read_1019((datetime.datetime.strptime(e["at"], "%H:%M")
+                                          + datetime.timedelta(minutes=5)).strftime("%H:%M"), on)
+            same = next(x for x in at_close["events"]
+                        if x["kind"] == "sweep" and x["bar"] == e["bar"] and x["side"] == e["side"])
+            self.assertEqual(same.get("against"), e.get("against"), e["at"])
+            self.assertEqual(liq.B.at(dd["prior"], dd["today"], e["i"]), liq.B.at(dd["prior"], dd["today"][:e["i"] + 1], e["i"]))
 
     def test_rings_only_for_tradeable_sweeps(self):
         o, _ = self.read_1019()

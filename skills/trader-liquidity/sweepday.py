@@ -252,7 +252,7 @@ def _day(a):
         return 0
     until = min(N.parse_hhmm(a.until), N.CLOSE)
     once = Once(cfg)
-    seen, last_bar, preopen_drawn, last_o = set(), None, False, None
+    seen, last_bar, preopen_drawn, last_o, last_trend = set(), None, False, None, None
     catch_up = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP   # started late: a restart, or the Mac woke
     log("sweep day started; watching until %s IST" % until.strftime("%H:%M"))
     while True:
@@ -281,6 +281,9 @@ def _day(a):
                     N.write_json("liquidity.json", o)
                     log("pre-open map: BSL %s | SSL %s" % (
                         ", ".join(L.zone_text(z)[0] for z in o["bsl"][:3]), ", ".join(L.zone_text(z)[0] for z in o["ssl"][:3])))
+                    if o["bias"]["on"]:
+                        last_trend = o["bias"]["text"]
+                        log("trend: %s" % last_trend)
                     if tv_ok:
                         r = L.draw_quietly(o, cfg)
                         log("drew the pre-open map: %s" % r)
@@ -293,6 +296,9 @@ def _day(a):
                 o, _ = L.read(d, cfg)
                 last_o = o
                 N.write_json("liquidity.json", o)
+                if o["bias"]["on"] and o["bias"]["text"] != last_trend:
+                    last_trend = o["bias"]["text"]
+                    log("trend: %s" % last_trend)
                 if catch_up:                                     # log what came before, ring only a setup still live
                     n = o["now"]
                     old = [e for e in o["events"]

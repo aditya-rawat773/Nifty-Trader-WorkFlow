@@ -4,7 +4,8 @@
     spec(o, trades)  -> the shapes for a read: pools, today's sweeps and held breaks, paper trades, the
                         live cues: WATCH (a pool pierced: the close that would confirm, and by when) and
                         SETUP (a sweep just confirmed: entry at that candle's close, stop, target), and
-                        every earlier setup of the day, kept with its result (open, target, stopped, flat)
+                        every earlier setup of the day, kept with its result (open, target, stopped, flat);
+                        with the 15m trend filter on, a label with the trend and nothing against it
     sync(o, trades)  -> draw them, replacing only the shapes this tool drew before
     remove()         -> remove the shapes this tool drew
     snapshot(day, path) -> a picture of one session, rendered by TradingView; the view is put back
@@ -80,8 +81,8 @@ def spec(o, trades=()):
                                       "backgroundColor": FILL[z["side"]] % alpha, "textColor": col, "fontSize": 11,
                                       "horzLabelsAlign": "left", "vertLabelsAlign": valign, "extendRight": True}})
     for e in o["events"]:
-        if e["kind"] not in ("sweep", "accepted"):
-            continue
+        if e["kind"] not in ("sweep", "accepted") or e.get("against") or e.get("weak"):
+            continue                                          # against the 15m trend, or not strong: hidden completely
         z = e["zone"]
         lo, hi = z["lo"], z["hi"]
         if hi - lo < 1:
@@ -103,6 +104,13 @@ def spec(o, trades=()):
                                                 "backgroundColor": "rgba(149,152,161,0.25)", "textColor": col,
                                                 "fontSize": 10, "horzLabelsAlign": "left",
                                                 "vertLabelsAlign": "bottom" if e["side"] == "BSL" else "top"}})
+    b = o.get("bias") or {}
+    if b.get("on") and b.get("trend"):                        # why only one side's setups are drawn
+        lo, hi = o.get("day_hl") or (o["close"], o["close"])
+        top = hi + 0.06 * max(hi - lo, 0.2 * o["datr"])     # just above the session (text hangs below its point)
+        out.append({"shape": "text", "point": {"time": ts(day, "09:15"), "price": round(top, 2)},
+                    "text": "%s: %s only" % (b["text"], "longs" if b["trend"] == "up" else "shorts"),
+                    "overrides": {"color": GREEN if b["trend"] == "up" else RED, "fontsize": 12, "bold": True}})
     amber = "#ff9800"
     last = (o.get("window") or [None, "14:30"])[1]             # a sweep must confirm by then to be a setup
     for p in o.get("pending") or []:                         # a pool pierced, the close back not in yet
@@ -114,6 +122,8 @@ def spec(o, trades=()):
         lvl, ext = p["confirm_level"], p["extreme"]
         text = "WATCH: %s if a 5m candle closes %s %s by %s" % ("SHORT (PE)" if up else "LONG (CE)", p["confirm_close"],
                                                                "{:,.0f}".format(lvl), by)
+        if o.get("strong_only"):
+            text += ", with a pin bar or engulfing candle"
         out.append({"shape": "rectangle", "point": {"time": ts(day, p["since"]), "price": max(lvl, ext)},
                     "point2": {"time": ts(day, by), "price": min(lvl, ext)}, "text": text,
                     "overrides": {"color": amber, "linewidth": 2, "linestyle": 2, "fillBackground": True,
@@ -141,9 +151,10 @@ def spec(o, trades=()):
                                   "stopLevel": round(abs(st["entry"] - st["stop"]) / TICK), "showPriceLabels": False}})
         at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
         outside = bool(w) and not w[0] <= at <= w[1]
+        strong = " [strong: %s]" % st["strength"] if st.get("strength") else ""
         if live:                                              # a confirmed setup: where to enter, right now
-            text = "SETUP %s %s: enter at the %s candle's close %s (%s:00), stop %s, target %s" % (
-                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", e["at"], "{:,.0f}".format(st["entry"]),
+            text = "SETUP %s %s%s: enter at the %s candle's close %s (%s:00), stop %s, target %s" % (
+                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", strong, e["at"], "{:,.0f}".format(st["entry"]),
                 at, "{:,.0f}".format(st["stop"]), "{:,.0f}".format(st["target"]))
             if outside:
                 text += " (outside your %s-%s window: risk blocks it)" % (w[0], w[1])
@@ -151,8 +162,8 @@ def spec(o, trades=()):
         else:                                                 # past its entry: what the setup did since
             done = {"target": "target hit in the %s candle" % res["at"], "stop": "stop hit in the %s candle" % res["at"],
                     "time": "flat 15:15", "open": "open"}[res["why"]]
-            text = "%s %s setup, not taken: %s sweep, entry %s at %s, stop %s, target %s -> %s" % (
-                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", e["at"], "{:,.0f}".format(st["entry"]), at,
+            text = "%s %s setup%s, not taken: %s sweep, entry %s at %s, stop %s, target %s -> %s" % (
+                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", strong, e["at"], "{:,.0f}".format(st["entry"]), at,
                 "{:,.0f}".format(st["stop"]), "{:,.0f}".format(st["target"]), done)
             if outside:
                 text += " (outside your %s-%s window)" % (w[0], w[1])

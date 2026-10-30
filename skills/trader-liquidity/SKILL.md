@@ -141,6 +141,41 @@ Pre-registered and frozen before the run. Spot NIFTY, one trade at a time, ₹84
   - strong zones: −0.030R.
 - Real option premiums usually run 0.05–0.15R a trade worse than spot.
 
+## Strong setups only (on by default: rule `sweep_strong`; `size.py rules sweep_strong=false` shows every setup)
+
+The sweep notes ask for a level many traders can see and a visible rejection there (`strength.py`). A setup counts only when both hold:
+
+- **Pool:** the swept pool is graded medium or strong (PDH / PDL / PDC, prior week, equal highs or lows, several levels together). A weak pool, such as one swing or one round number, is not enough, and gets no WATCH box.
+- **Rejection candle**, between the candle that pierced the pool and the one that closed back:
+  - **pin bar:** the wick on the swept side is at least half the candle's range;
+  - **engulfing:** the confirming candle closes in the trade direction and its body covers the body of the candle before it, which went the other way.
+
+**Kept:** the entry is unchanged, at the confirming candle's close. Labels and alerts name the reason, e.g. "[strong: medium pool, pin bar (10:15 candle)]".
+
+**Hidden:** anything else is hidden like counter-trend setups: no marker, box, label or alert, and `entry` refuses it. The text read says "not strong: …".
+
+**How often:** with the trend filter, about 1.5 setups a week. Not tested for P&L.
+
+## The 15m trend filter (on by default: rule `sweep_bias`, "15m" or "off"; `size.py rules sweep_bias=off` turns it off)
+
+The notes have no trend step: every pool is judged on its own, so a range day gives a short at its top and a long at its bottom, back to back. The filter keeps only setups with the 15m trend (`bias.py`):
+
+- **Trend:** the direction of the last 15m break of structure, the trader-analysis definition. A 15m candle closes beyond the last confirmed, unbroken fractal swing: with the trend that's a BOS, against it a CHoCH. Only a CHoCH flips it, as the ICT notes define it.
+- **Rule:** an uptrend allows only longs (sell-side sweeps), a downtrend only shorts (buy-side sweeps).
+- **Data:** 6 prior sessions plus today up to the confirming candle, complete 15m candles only. A setup's verdict never changes later.
+- **Hidden completely:** a sweep against the trend is not drawn (no box, label, marker or WATCH) and not alerted, and `entry` refuses it. The text read still lists it as "no setup: against the 15m uptrend (…)", and the job logs each trend change.
+- **On the chart:** one label above the session, e.g. "15m uptrend (BOS, Thu 13:45 candle): longs only".
+
+**Tested** (research/SWEEP-BIAS-PLAN.md, research/sweep-bias.md). This was chosen after one live day, so it isn't a clean pre-registration.
+
+| slice | trades | avg R after costs | t (daily) |
+| --- | --- | --- | --- |
+| with the trend, out of sample | 374 | −0.055 | −0.8 |
+| with the trend, PDF period | 272 | −0.141 | −1.7 |
+| against (the hidden ones), out of sample | 745 | −0.103 | −2.0 |
+
+It fails the same pass bar. It keeps 30% of setups. The gain over the frozen rule (+0.04R out of sample, t 0.5) is within noise. Say so whenever the filter comes up, and don't tune it on these numbers.
+
 ## Files
 
 | file | what |

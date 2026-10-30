@@ -29,13 +29,17 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "trader-analysis"), os.path.join(
 import niftyopt as N  # noqa: E402
 import sweep as S  # noqa: E402
 import tvdraw as TV  # noqa: E402
+import bias as B  # noqa: E402
+import strength as Q  # noqa: E402
 
 STEP = S.STEP
 ACTIVE_BARS = 3          # a setup is "now" if its sweep confirmed within the last 3 bars and it is still open
 # research/sweep_backtest.py, run 2026-10-30 (pre-registered in research/SWEEP-PLAN.md)
 BACKTEST = {"run": "2026-10-30", "test": "Mar 2024 - Aug 2025", "test_r": -0.097, "test_t": -2.2, "test_n": 873,
             "pdf": "Sep 2025 - Oct 2026", "pdf_r": -0.159, "pdf_t": -3.0, "pdf_n": 719, "daily_r": -0.117,
-            "verdict": "fails"}
+            "verdict": "fails",
+            # research/sweep-bias.md: with the 15m trend filter (chosen after one live day, not pre-registered)
+            "bias_test_r": -0.055, "bias_test_t": -0.8, "bias_test_n": 374, "bias_pdf_r": -0.141, "bias_pdf_t": -1.7}
 
 
 class LiquidityError(N.NiftyError):
@@ -112,6 +116,10 @@ def event_out(e, bars, datr):
                             "at": bars[oc["i"]]["t"].strftime("%H:%M")}
         o["setup"] = st
         o["i"] = e["i"]
+        if e.get("against"):
+            o["against"] = True                               # against the 15m trend: not drawn, not rung
+        if e.get("weak"):
+            o["weak"] = True                                  # not a strong setup: not drawn, not rung
     return o
 
 
@@ -136,16 +144,38 @@ def read(d, cfg):
     events, pending = S.scan(ctx, today) if today else ([], [])
     close = today[-1]["c"] if today else ctx["pdc"]
     bsl, ssl = S.pools_at(ctx, today, len(today))
+    bias_on = cfg.get("sweep_bias", "15m") == "15m"
+    strong_on = bool(cfg.get("sweep_strong", True))
+    for k, e in enumerate(events):                            # each setup judged at its own confirming close
+        if e["kind"] != "sweep" or "none" in e["setup"]:
+            continue
+        if bias_on:                                           # with the 15m trend
+            b = B.at(prior, today, e["i"])
+            if not B.allows(b, e["setup"]["dir"]):
+                events[k] = dict(e, setup={"none": "against the " + B.text(b)}, against=True)
+                continue
+        if strong_on:                                         # a medium / strong pool and a rejection candle
+            ok, why = Q.check(e, prior, today)
+            events[k] = dict(e, setup=dict(e["setup"], strength=why)) if ok else \
+                dict(e, setup={"none": "not strong: " + why}, weak=True)
+    cur = B.at(prior, today, len(today) - 1)
     o = {"as_of": N.stamp(d["now"]), "session": day.isoformat(), "mode": "live" if d["live"] else "replay",
          "offline": d["offline"], "pre_open": not today, "last_bar": N.stamp(today[-1]["t"]) if today else None,
          "close": round(close, 2), "datr": round(datr, 2), "tol": round(ctx["tol"], 2),
+         "day_hl": [min(b["l"] for b in today), max(b["h"] for b in today)] if today else None,
          "prev": {"day": ctx["prev_day"].isoformat(), "h": ctx["pdh"], "l": ctx["pdl"], "c": ctx["pdc"]},
          "bsl": [zone_out(z, close, datr) for z in bsl[:6]], "ssl": [zone_out(z, close, datr) for z in ssl[:6]],
          "events": [event_out(e, today, datr) for e in events], "pending": [], "now": None,
-         "window": [cfg["no_entries_before"], cfg["no_entries_after"]], "backtest": BACKTEST}
+         "window": [cfg["no_entries_before"], cfg["no_entries_after"]], "backtest": BACKTEST, "strong_only": strong_on,
+         "bias": {"on": bias_on, "trend": cur["trend"], "kind": cur["kind"], "t": N.stamp(cur["t"]) if cur["t"] else None,
+                  "level": cur["level"], "text": B.text(cur)}}
     for x in pending:
         z = x["zone"]
         up = z["side"] == "BSL"
+        if bias_on and not B.allows(cur, "short" if up else "long"):
+            continue                                          # its sweep would be against the trend: no WATCH
+        if strong_on and z["tier"] == "weak":
+            continue                                          # a weak pool never gives a strong setup
         o["pending"].append({"side": z["side"], "zone": zone_out(z, close, datr), "since": x["since"].strftime("%H:%M"),
                              "extreme": round(x["ext"], 2), "confirm_close": "below" if up else "above",
                              "confirm_level": round(x["confirm_level"], 2), "bars_left": x["bars_left"],
@@ -192,6 +222,10 @@ def report(o):
             o["as_of"][11:16], o["last_bar"][11:16], N.num(o["close"])))
     L.append("daily ATR %s pts, zone tolerance %s pts%s" % (n0(o["datr"]), N.num(o["tol"], 1),
              "  [replay from cached bars: %s]" % o["offline"].split(".")[0] if o["offline"] else ""))
+    b = o.get("bias") or {}
+    if b.get("on"):
+        L.append("trend: %s -> %s" % (b["text"], {"up": "longs only (sell-side sweeps)", "down": "shorts only (buy-side "
+                                                  "sweeps)"}.get(b["trend"], "both sides")))
     for side, name, key in (("BSL", "BUY-SIDE LIQUIDITY above (shorts' stops, breakout buy orders)", "bsl"),
                             ("SSL", "SELL-SIDE LIQUIDITY below (longs' stops, breakdown sell orders)", "ssl")):
         L += ["", name]
@@ -224,9 +258,9 @@ def report(o):
         res = {"target": "target hit on the %s bar (%+.1fR)" % (r["at"], r["R"]),
                "stop": "stopped on the %s bar (%+.1fR)" % (r["at"], r["R"]),
                "time": "flat at the %s close (%+.1fR)" % (r["at"], r["R"]), "open": "open, %+.1fR now" % r["R"]}[r["why"]]
-        L.append("         %s / %s: entry %s, stop %s (%s pts%s), target %s (2R) -> %s" % (
-            st["dir"], st["option"], N.num(st["entry"]), N.num(st["stop"]), n0(st["risk"]),
-            ", widened to the floor" if st["widened"] else "", N.num(st["target"]), res))
+        L.append("         %s / %s%s: entry %s, stop %s (%s pts%s), target %s (2R) -> %s" % (
+            st["dir"], st["option"], " [strong: %s]" % st["strength"] if st.get("strength") else "", N.num(st["entry"]),
+            N.num(st["stop"]), n0(st["risk"]), ", widened to the floor" if st["widened"] else "", N.num(st["target"]), res))
     if o["pending"]:
         L += ["", "IN PROGRESS (pierced, not yet resolved)"]
         for p in o["pending"]:
@@ -254,9 +288,14 @@ def report(o):
             L.append("  outside your entry window %s-%s: /trader-risk would block it" % (a, b))
     bt = o["backtest"]
     L += ["", "Honesty: the sweep rule was frozen and backtested on spot (%s): out of sample (%s) %+.3fR a trade after "
-          "costs, t %.1f, %d trades; in the PDF's own period %+.3fR. No edge: this is a map of where stops rest and what "
-          "price did there, not a signal. Paper only; not advice." % (bt["run"], bt["test"], bt["test_r"], bt["test_t"],
-                                                                     bt["test_n"], bt["pdf_r"])]
+          "costs, t %.1f, %d trades; in the PDF's own period %+.3fR." % (bt["run"], bt["test"], bt["test_r"], bt["test_t"],
+                                                                        bt["test_n"], bt["pdf_r"])]
+    if (o.get("bias") or {}).get("on") and "bias_test_r" in bt:
+        L[-1] += (" With the 15m trend filter: %+.3fR out of sample (t %.1f, %d trades), %+.3fR in the PDF period; "
+                  "less bad, still no edge." % (bt["bias_test_r"], bt["bias_test_t"], bt["bias_test_n"], bt["bias_pdf_r"]))
+    if o.get("strong_only"):
+        L[-1] += " Strong setups only (medium / strong pool and a pin bar or engulfing candle): not tested for P&L."
+    L[-1] += " No edge: this is a map of where stops rest and what price did there, not a signal. Paper only; not advice."
     return "\n".join(L)
 
 
@@ -365,7 +404,10 @@ def scan_days(n_days, end=None):
         ev, _ = S.scan(ctx, hist[d])
         for e in ev:
             if e["kind"] == "sweep":
-                rows.append((d, event_out(e, hist[d], datr)))
+                eo = event_out(e, hist[d], datr)
+                if "none" not in e["setup"] and not B.allows(B.at(prior, hist[d], e["i"]), e["setup"]["dir"]):
+                    eo["against"] = True                     # the 15m trend filter would have hidden it
+                rows.append((d, eo))
     return rows, ds[-1] if ds else max(hist)
 
 
@@ -383,7 +425,8 @@ def scan_report(rows, last, n_days):
             tally[r["why"]] = tally.get(r["why"], 0) + 1
         labs = e["zone"]["labels"]
         lab = ", ".join(labs[:3]) + (" +%d more" % (len(labs) - 3) if len(labs) > 3 else "")
-        L.append("%s %s  %s %-11s %s -> %s" % (d.strftime("%a %d %b"), e["at"], e["side"], rng, lab, res))
+        L.append("%s %s  %s %-11s %s -> %s%s" % (d.strftime("%a %d %b"), e["at"], e["side"], rng, lab, res,
+                                                 "  [against the 15m trend: hidden]" if e.get("against") else ""))
     if not rows:
         L.append("none")
     L += ["", "results (each sweep on its own, overlapping): %s" % (", ".join("%s %d" % kv for kv in sorted(tally.items())) or "-")]
@@ -407,8 +450,9 @@ def new_events(o, seen):
                         False))
         elif e["kind"] == "sweep":
             st = e["setup"]
-            plan = ("no setup: " + st["none"]) if "none" in st else "%s / %s: entry %s, stop %s, target %s" % (
-                st["dir"], st["option"], N.num(st["entry"]), N.num(st["stop"]), N.num(st["target"]))
+            plan = ("no setup: " + st["none"]) if "none" in st else "%s / %s%s: entry %s, stop %s, target %s" % (
+                st["dir"], st["option"], " [strong: %s]" % st["strength"] if st.get("strength") else "",
+                N.num(st["entry"]), N.num(st["stop"]), N.num(st["target"]))
             out.append(("NIFTY %s SWEEP confirmed" % what, "%s %s (%s) swept and closed back. %s" % (e["at"], rng, lab, plan),
                         "none" not in st))
         else:
