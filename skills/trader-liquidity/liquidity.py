@@ -146,23 +146,43 @@ def read(d, cfg):
     bsl, ssl = S.pools_at(ctx, today, len(today))
     bias_on = cfg.get("sweep_bias", "15m") == "15m"
     strong_on = bool(cfg.get("sweep_strong", True))
+    max_stop = float(cfg.get("sweep_max_stop", 40) or 0)     # points; 0 = no limit
     for k, e in enumerate(events):                            # each setup judged at its own confirming close
         if e["kind"] != "sweep" or "none" in e["setup"]:
+            continue
+        if max_stop and e["setup"]["risk"] > max_stop:        # first: a stop over the limit is no setup
+            events[k] = dict(e, setup={"none": "stop %.0f pts away, over the %g-pt limit" % (e["setup"]["risk"], max_stop)},
+                             weak=True)
             continue
         ok, why = Q.check(e, prior, today) if strong_on else (True, None)
         if bias_on:                                           # with the 15m trend
             b = B.at(prior, today, e["i"])
             if not B.allows(b, e["setup"]["dir"]):
-                if strong_on and ok and e["zone"]["tier"] == "strong":   # against it: only from a strong pool
-                    events[k] = dict(e, setup=dict(e["setup"], strength="%s, against the %s" % (why, B.text(b))))
+                if strong_on and ok:                          # against it: only a strong setup (same bar as with it)
+                    events[k] = dict(e, setup=dict(e["setup"], strength="%s, against the %s" % (why, B.text(b))),
+                                     counter=True)
                     continue
-                miss = ("the pool is %s, not strong" % e["zone"]["tier"]) if e["zone"]["tier"] != "strong" else why
-                events[k] = dict(e, setup={"none": "against the " + B.text(b) + (": " + miss if strong_on else "")},
+                events[k] = dict(e, setup={"none": "against the " + B.text(b) + (": " + why if strong_on else "")},
                                  against=True)
                 continue
         if strong_on:                                         # a medium / strong pool and a rejection candle
             events[k] = dict(e, setup=dict(e["setup"], strength=why)) if ok else \
                 dict(e, setup={"none": "not strong: " + why}, weak=True)
+    if cfg.get("sweep_overlap", "stronger") == "stronger":   # one setup at a time: the stronger pool stays
+        rank = lambda e: (e["zone"]["strength"], not e.get("counter"))
+        held = None
+        for k, e in enumerate(events):
+            if e["kind"] != "sweep" or "none" in e["setup"]:
+                continue
+            if held is not None and e["i"] <= held[1]:          # it confirms while the held one is still open
+                h = events[held[0]]
+                if rank(e) <= rank(h):
+                    events[k] = dict(e, setup={"none": "the %s setup (pool %d) was still open" % (
+                        h["t"].strftime("%H:%M"), h["zone"]["strength"])}, weak=True)
+                    continue
+                events[held[0]] = dict(h, setup={"none": "replaced by the stronger %s setup (pool %d)" % (
+                    e["t"].strftime("%H:%M"), e["zone"]["strength"])}, weak=True)
+            held = (k, S.outcome(today, e["i"], e["setup"])["i"])
     cur = B.at(prior, today, len(today) - 1)
     o = {"as_of": N.stamp(d["now"]), "session": day.isoformat(), "mode": "live" if d["live"] else "replay",
          "offline": d["offline"], "pre_open": not today, "last_bar": N.stamp(today[-1]["t"]) if today else None,
@@ -177,10 +197,12 @@ def read(d, cfg):
     for x in pending:
         z = x["zone"]
         up = z["side"] == "BSL"
-        if bias_on and not B.allows(cur, "short" if up else "long") and not (strong_on and z["tier"] == "strong"):
+        if bias_on and not B.allows(cur, "short" if up else "long") and not strong_on:
             continue                                          # its sweep would be against the trend: no WATCH
         if strong_on and z["tier"] == "weak":
             continue                                          # a weak pool never gives a strong setup
+        if max_stop and abs(x["ext"] - x["confirm_level"]) + S.BUF_ATR * datr > max_stop:
+            continue                                          # the stop would already be over the limit
         o["pending"].append({"side": z["side"], "zone": zone_out(z, close, datr), "since": x["since"].strftime("%H:%M"),
                              "extreme": round(x["ext"], 2), "confirm_close": "below" if up else "above",
                              "confirm_level": round(x["confirm_level"], 2), "bars_left": x["bars_left"],

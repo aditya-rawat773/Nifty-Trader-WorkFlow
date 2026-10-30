@@ -40,8 +40,10 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 
 - It runs `python3 -u $LIQ/sweepday.py run` from `~/Library/LaunchAgents/com.dayt.trader-sweepday.plist` at 09:00 on weekdays. It exits at once on NSE holidays.
 - Started after the first candle (a restart, or the Mac woke late), it logs the day's earlier events as "(earlier today)" and rings only for a setup that is still live.
+- **Stop limit** (rule `sweep_max_stop`, 40): no setup if the NIFTY stop is more than 40 points from the entry. This is checked first.
+- **One at a time** (rule `sweep_overlap`, "stronger"): if a setup confirms while another is still open, the one with the stronger pool stays and the other is hidden.
 - **Strong setups only** (rule `sweep_strong`, on by default): a medium or strong pool, plus a pin bar or engulfing candle at the sweep. Anything else is hidden and never rings. Not tested for P&L.
-- **15m trend filter** (rule `sweep_bias`, on by default): only setups with the 15m trend are drawn, rung or enterable, except a sweep against it from a strong-graded pool with a pin bar or engulfing candle. The trend flips only on a 15m CHoCH. The log records the trend at the start and each change. Backtested, it's less bad than the frozen rule but still negative (−0.055R out of sample); see /trader-liquidity.
+- **15m trend filter** (rule `sweep_bias`, on by default): only setups with the 15m trend are drawn, rung or enterable, except a strong setup against it: a medium or strong pool with a pin bar or engulfing candle, labelled "against the 15m … trend". The trend flips only on a 15m CHoCH. The log records the trend at the start and each change. Backtested, it's less bad than the frozen rule but still negative (−0.055R out of sample); see /trader-liquidity.
 - **Its log** is `~/dayT/trader/logs/sweepday.log`. **The latest read** is `~/dayT/trader/liquidity.json`.
 - **Problems are notified once and retried:**
   - an expired Dhan token (it keeps checking every 5 minutes, so a token set late still saves the day);

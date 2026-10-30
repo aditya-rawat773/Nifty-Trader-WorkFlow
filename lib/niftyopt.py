@@ -84,6 +84,8 @@ DEFAULTS = {
     "no_entries_after": "14:30",
     "sweep_bias": "15m",          # liquidity sweeps: only setups with the 15m trend (flips on a CHoCH); "off" = both sides
     "sweep_strong": True,         # sweeps: only a medium / strong pool with a pin bar or engulfing candle; false = all
+    "sweep_overlap": "stronger",  # sweeps: a setup confirming while another is open: keep the stronger pool; "all" = keep both
+    "sweep_max_stop": 40,         # sweeps: no setup if the NIFTY stop is more than this many points away; 0 = no limit
     "flat_by": "15:15",
     "min_premium": 20,
     "max_spread_pct": 3.0,        # (ask - bid) / mid, %
@@ -1450,6 +1452,10 @@ def _cmd_config(a):
             strike_offset(val, "CE")
         if k == "sweep_bias" and val not in ("15m", "off"):
             raise NiftyError("sweep_bias must be 15m or off")
+        if k == "sweep_max_stop" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
+            raise NiftyError("sweep_max_stop must be points (a number), 0 for no limit")
+        if k == "sweep_overlap" and val not in ("stronger", "all"):
+            raise NiftyError("sweep_overlap must be stronger or all")
         if k == "sweep_strong" and not isinstance(val, bool):
             raise NiftyError("sweep_strong must be true or false")
         if k == "pdh_max_attempts" and not (isinstance(val, int) and not isinstance(val, bool) and val >= 0):

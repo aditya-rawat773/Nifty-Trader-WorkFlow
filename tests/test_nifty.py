@@ -798,7 +798,7 @@ class Liquidity(unittest.TestCase):
     def setUp(self):
         """The rule as frozen: the 15m trend filter off (the bias tests switch it on)."""
         for d in (N.DEFAULTS, CFG):
-            p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False})
+            p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False, "sweep_max_stop": 0, "sweep_overlap": "all"})
             p.start()
             self.addCleanup(p.stop)
 
@@ -984,8 +984,8 @@ class Liquidity(unittest.TestCase):
         early, _ = self.read_1019("09:21", dict(CFG, sweep_strong=True))           # PDH pierced: WATCH says what it needs
         self.assertTrue(any(s.get("text", "").endswith("with a pin bar or engulfing candle") for s in liq.TV.spec(early)))
 
-    def test_against_the_trend_only_from_a_strong_pool_with_rejection(self):
-        """19 Oct, both filters on: the 12:55 sell-side sweep (strong pool, pin bar) is kept against the downtrend."""
+    def test_against_the_trend_only_as_a_strong_setup(self):
+        """19 Oct, both filters on: against the trend needs the same as with it; the 12:55 pin bar is kept."""
         both = dict(CFG, sweep_bias="15m", sweep_strong=True)
         o, _ = self.read_1019("15:30", both)
         by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
@@ -993,14 +993,50 @@ class Liquidity(unittest.TestCase):
                          "strong pool, pin bar (12:55 candle), against the 15m downtrend (BOS, Mon 11:30 candle)")
         self.assertEqual(by[("09:20", "BSL")]["setup"]["none"],                   # strong pool, but no rejection candle
                          "against the 15m uptrend (CHoCH, Fri 15:15 candle): no rejection candle (pin bar or engulfing)")
-        self.assertEqual(by[("09:30", "SSL")]["setup"]["none"],
-                         "against the 15m downtrend (CHoCH, Mon 09:15 candle): the pool is medium, not strong")
+        self.assertEqual(by[("09:30", "SSL")]["setup"]["none"],                   # medium pool, no rejection candle
+                         "against the 15m downtrend (CHoCH, Mon 09:15 candle): no rejection candle (pin bar or engulfing)")
+        self.assertEqual(by[("13:40", "SSL")]["setup"]["none"],
+                         "against the 15m downtrend (BOS, Mon 11:30 candle): the swept pool is weak")
         texts = [s.get("text", "") for s in liq.TV.spec(o)]
-        self.assertIn("15m downtrend (BOS, Mon 11:30 candle): shorts; longs only from a strong pool with a rejection candle",
-                      texts)
+        self.assertIn("15m downtrend (BOS, Mon 11:30 candle): longs are against it", texts)
         self.assertTrue(any(t.startswith("LONG (CE) setup [strong: strong pool, pin bar (12:55 candle), against") for t in texts))
-        early, _ = self.read_1019("09:21", both)                  # PDH + prior week high (strong) pierced against the uptrend
+        early, _ = self.read_1019("09:21", both)                  # PDH + prior week high pierced against the uptrend
         self.assertTrue(any(s.get("text", "").startswith("WATCH: SHORT (PE)") for s in liq.TV.spec(early)))
+
+    def test_a_stop_over_the_limit_is_no_setup(self):
+        """19 Oct with the default rules: only the 12:55 long has its stop within 40 pts (31)."""
+        o, _ = self.read_1019("15:30", dict(N.DEFAULTS, sweep_bias="15m", sweep_strong=True, sweep_max_stop=40))
+        kept = [(e["at"], e["side"]) for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"]]
+        self.assertEqual(kept, [("12:55", "SSL")])
+        by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
+        self.assertEqual(by[("13:00", "SSL")]["setup"], {"none": "stop 48 pts away, over the 40-pt limit"})
+        self.assertTrue(by[("13:00", "SSL")]["weak"])
+        self.assertEqual(sum(1 for s in liq.TV.spec(o) if s["shape"] in ("long_position", "short_position")), 1)
+        tight, _ = self.read_1019("09:21", dict(CFG, sweep_max_stop=10))         # 0.05 ATR of buffer alone is 15 pts
+        self.assertEqual(tight["pending"], [])
+        loose, _ = self.read_1019("09:21", dict(CFG, sweep_max_stop=0))
+        self.assertTrue(loose["pending"])
+
+    def test_overlapping_setups_keep_the_stronger_pool(self):
+        """19 Oct: the 13:00 long confirms while the 12:55 one (same pool score) is open, so it is hidden;
+        give the 13:00 pool a higher score and it replaces the 12:55 one instead."""
+        rules = dict(CFG, sweep_strong=True, sweep_overlap="stronger")
+        o, _ = self.read_1019("15:30", rules)
+        by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
+        self.assertEqual(by[("13:00", "SSL")]["setup"], {"none": "the 12:55 setup (pool 5) was still open"})
+        self.assertIn("strength", by[("12:55", "SSL")]["setup"])
+        self.assertEqual(sum(1 for s in liq.TV.spec(o) if s["shape"] == "long_position"), 2)   # 09:15 and 12:55
+        real = liq.S.scan
+
+        def bump(ctx, bars):
+            ev, pend = real(ctx, bars)
+            return [dict(e, zone=dict(e["zone"], strength=6)) if e["kind"] == "sweep" and e["t"].strftime("%H:%M") == "13:00"
+                    else e for e in ev], pend
+        with mock.patch.object(liq.S, "scan", side_effect=bump):
+            o, _ = self.read_1019("15:30", rules)
+        by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
+        self.assertEqual(by[("12:55", "SSL")]["setup"], {"none": "replaced by the stronger 13:00 setup (pool 6)"})
+        self.assertIn("strength", by[("13:00", "SSL")]["setup"])
 
     def test_bias_is_fixed_when_a_setup_confirms(self):
         """No look-ahead: each sweep's bias uses only bars up to its own close, so later bars never change it."""

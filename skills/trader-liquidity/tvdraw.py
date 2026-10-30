@@ -109,9 +109,8 @@ def spec(o, trades=()):
         lo, hi = o.get("day_hl") or (o["close"], o["close"])
         top = hi + 0.06 * max(hi - lo, 0.2 * o["datr"])     # just above the session (text hangs below its point)
         out.append({"shape": "text", "point": {"time": ts(day, "09:15"), "price": round(top, 2)},
-                    "text": "%s: %s" % (b["text"], ("%s; %s only from a strong pool with a rejection candle" % (
-                        ("longs", "shorts") if b["trend"] == "up" else ("shorts", "longs"))) if o.get("strong_only") else
-                        "%s only" % ("longs" if b["trend"] == "up" else "shorts")),
+                    "text": "%s: %s" % (b["text"], ("%s are against it" % ("shorts" if b["trend"] == "up" else "longs"))
+                                        if o.get("strong_only") else "%s only" % ("longs" if b["trend"] == "up" else "shorts")),
                     "overrides": {"color": GREEN if b["trend"] == "up" else RED, "fontsize": 12, "bold": True}})
     amber = "#ff9800"
     last = (o.get("window") or [None, "14:30"])[1]             # a sweep must confirm by then to be a setup

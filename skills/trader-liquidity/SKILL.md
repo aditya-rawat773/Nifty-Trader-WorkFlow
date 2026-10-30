@@ -141,6 +141,22 @@ Pre-registered and frozen before the run. Spot NIFTY, one trade at a time, ₹84
   - strong zones: −0.030R.
 - Real option premiums usually run 0.05–0.15R a trade worse than spot.
 
+## Stop limit (rule `sweep_max_stop`: 40 points by default, 0 = none)
+
+This is checked first. A sweep whose NIFTY stop (the extreme ± 0.05 ATR, widened to the floor) is more than 40 points from the entry is no setup.
+- It's hidden like the others; the text read says "stop 61 pts away, over the 40-pt limit".
+- A WATCH box is dropped once the pierce has already gone too far for the stop to fit.
+- The floor is max(20, 0.10 ATR): 33 points at today's ATR of 330. So setups only exist with stops of about 33–40 points, and none at all if the ATR is over 400.
+
+## One setup at a time: the stronger stays (rule `sweep_overlap`: "stronger" by default, "all" keeps both)
+
+A setup can confirm while an earlier one is still open, i.e. before its stop, target or 15:15. Then the stronger of the two stays:
+1. the higher pool score (the sum of its levels' weights: PDH / PDL / prior week 2, PDC / swing / day high / round 1);
+2. on a tie, the one with the 15m trend;
+3. if still tied, the earlier one.
+
+The other is hidden, with the reason: "the 12:55 setup (pool 5) was still open", or "replaced by the stronger 13:00 setup (pool 6)". A paper trade you already took is never touched, and `entry` still refuses a second position.
+
 ## Strong setups only (on by default: rule `sweep_strong`; `size.py rules sweep_strong=false` shows every setup)
 
 The sweep notes ask for a level many traders can see and a visible rejection there (`strength.py`). A setup counts only when both hold:
@@ -161,10 +177,10 @@ The sweep notes ask for a level many traders can see and a visible rejection the
 The notes have no trend step: every pool is judged on its own, so a range day gives a short at its top and a long at its bottom, back to back. The filter keeps only setups with the 15m trend (`bias.py`):
 
 - **Trend:** the direction of the last 15m break of structure, the trader-analysis definition. A 15m candle closes beyond the last confirmed, unbroken fractal swing: with the trend that's a BOS, against it a CHoCH. Only a CHoCH flips it, as the ICT notes define it.
-- **Rule:** an uptrend allows longs (sell-side sweeps), a downtrend shorts (buy-side sweeps). With strong setups on (below), a sweep against the trend is allowed only from a pool graded **strong** with a pin bar or engulfing candle, e.g. "[strong: strong pool, pin bar (12:55 candle), against the 15m downtrend (…)]". The reason it's hidden otherwise is shown, e.g. "against the 15m uptrend (…): the pool is medium, not strong".
+- **Rule:** an uptrend allows longs (sell-side sweeps), a downtrend shorts (buy-side sweeps). With strong setups on (below), a sweep against the trend is allowed when it's a strong setup: a medium or strong pool with a pin bar or engulfing candle, the same bar as with the trend. The trend then only labels it, e.g. "[strong: strong pool, pin bar (12:55 candle), against the 15m downtrend (…)]". The reason it's hidden otherwise is shown, e.g. "against the 15m uptrend (…): no rejection candle".
 - **Data:** 6 prior sessions plus today up to the confirming candle, complete 15m candles only. A setup's verdict never changes later.
 - **Hidden completely:** a sweep against the trend is not drawn (no box, label, marker or WATCH) and not alerted, and `entry` refuses it. The text read still lists it as "no setup: against the 15m uptrend (…)", and the job logs each trend change.
-- **On the chart:** one label above the session, e.g. "15m uptrend (BOS, Thu 13:45 candle): longs; shorts only from a strong pool with a rejection candle" ("longs only" when strong setups are off).
+- **On the chart:** one label above the session, e.g. "15m uptrend (BOS, Thu 13:45 candle): shorts are against it" ("longs only" when strong setups are off).
 
 **Tested** (research/SWEEP-BIAS-PLAN.md, research/sweep-bias.md). This was chosen after one live day, so it isn't a clean pre-registration.
 
