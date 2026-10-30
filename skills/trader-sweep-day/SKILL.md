@@ -63,7 +63,13 @@ Run these in order. Stop at the first error and show it to the user; never work 
    - It refuses if no setup is live, or a paper position is already open (one trade at a time, as tested).
    - It writes `entry.json`: the contract `/trader-entry` would pick, at the live ask.
    - It prints the next four commands with the exact stop. Run them as printed:
-3. **Exit plan:** `exit.py --stop spot --spot-stop <stop> --target-r 2`. This puts the stop on NIFTY, a resting premium target at 2R, and flat by 15:15.
+3. **Exit plan:** `exit.py --stop spot --spot-stop <stop> --target-r 2 --breakeven 0.5 --trail candle --trail-buffer 5`. This is the trailing exit (rule `sweep_exit` "trail"; `entry` prints the exact command).
+   - The stop sits on NIFTY.
+   - At +1R the stop moves to the entry.
+   - After each 5-minute candle it moves to that candle's low minus 5 points (CE) or high plus 5 points (PE), whenever that's further in your favour.
+   - There's no resting target; the 2R level is shown for reference only.
+   - Flat by 15:15.
+   - With `sweep_exit` "target", the command has no `--breakeven`/`--trail` and puts a resting premium target at 2R instead.
 4. **Budget:** `size.py` sizes it in whole lots inside max loss per trade, daily loss room, outlay, cash and max lots.
 5. **Risk:** `check.py` returns PASS or BLOCK with every reason. **Sweeps before 09:30 or after 14:30 are blocked** by your entry window. A BLOCK ends it: report the reasons.
 6. **Ticket:** `paper.py ticket`. Show the ticket to the user exactly as printed: contract, lots, entry, NIFTY stop, target, ₹ at risk, R:R.

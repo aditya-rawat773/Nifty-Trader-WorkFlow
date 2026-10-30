@@ -160,7 +160,9 @@ def take_replay(cfg, d, o, now, words):
         return False
     for line in out.splitlines():
         log("    entry| " + line)
-    if chain("exit", "--stop", "spot", "--spot-stop", "%.2f" % st["stop"], "--target-r", "2")[0] != 0:
+    trail = ["--breakeven", "0.5", "--trail", "candle", "--trail-buffer", "%g" % st["trail_buffer"]] \
+        if st.get("exit_model") == "trail" else []
+    if chain("exit", "--stop", "spot", "--spot-stop", "%.2f" % st["stop"], "--target-r", "2", *trail)[0] != 0:
         return False
     if chain("size")[0] != 0:
         return False

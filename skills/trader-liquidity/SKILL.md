@@ -141,6 +141,28 @@ Pre-registered and frozen before the run. Spot NIFTY, one trade at a time, ₹84
   - strong zones: −0.030R.
 - Real option premiums usually run 0.05–0.15R a trade worse than spot.
 
+## The trailing exit (rule `sweep_exit`: "trail" by default, "target" = the frozen fixed 2R; `trail.py`)
+
+The stop starts beyond the sweep, as above. Then:
+1. When NIFTY reaches **+1R**, the stop moves to the **entry**.
+2. From then on, after every closed 5-minute candle, the stop moves to that candle's **low minus 5 points** (long) or **high plus 5 points** (short), if that's further in the trade's favour. It never moves back. The 5 points of space is the rule `sweep_trail_buffer`, so a tiny dip under the last low doesn't end the trade.
+3. There's **no target**. The trade ends when a candle touches the stop (named "stop", "breakeven" or "trail") or at the last close before 15:15.
+
+**On the chart:**
+- The position box's green zone is the +1R breakeven trigger.
+- An amber dashed line shows where the stop has trailed to, or where it went out.
+- The label reads e.g. "breakeven at 22,963 (+1R), then trail 5 pts behind the previous candle -> trailing stop hit in the 12:10 candle (+4.3R)".
+
+**Paper trades:**
+- `/trader-exit --breakeven 0.5 --trail candle --trail-buffer 5` plans it.
+- The broker moves the NIFTY stop the same way, bar by bar, and never sells at the 2R reference.
+
+**Examples:**
+- 30 Oct, 10:15 long: with no space it went out at +2.54R on a 0.7-point dip; with 5 points it stayed in to +4.33R.
+- 19 Oct, 12:55 long: with no space it went out at +0.03R. With 5 points it went back to the entry (0R). The fixed 2R target lost 1R.
+
+Not tested for P&L.
+
 ## Stop limit (rule `sweep_max_stop`: 40 points by default, 0 = none)
 
 This is checked first. A sweep whose NIFTY stop (the extreme ± 0.05 ATR, widened to the floor) is more than 40 points from the entry is no setup.

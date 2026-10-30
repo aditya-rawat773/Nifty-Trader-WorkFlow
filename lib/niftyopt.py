@@ -85,6 +85,9 @@ DEFAULTS = {
     "sweep_bias": "15m",          # liquidity sweeps: only setups with the 15m trend (flips on a CHoCH); "off" = both sides
     "sweep_strong": True,         # sweeps: only a medium / strong pool with a pin bar or engulfing candle; false = all
     "sweep_overlap": "stronger",  # sweeps: a setup confirming while another is open: keep the stronger pool; "all" = keep both
+    "sweep_exit": "trail",        # sweeps: "trail" = breakeven at +1R, then the stop follows the previous 5-min candle,
+                                  # no target; "target" = the frozen fixed 2R target
+    "sweep_trail_buffer": 5,      # sweeps, trailing exit: points of space behind the previous candle's low / high
     "sweep_max_stop": 40,         # sweeps: no setup if the NIFTY stop is more than this many points away; 0 = no limit
     "flat_by": "15:15",
     "min_premium": 20,
@@ -1454,6 +1457,10 @@ def _cmd_config(a):
             raise NiftyError("sweep_bias must be 15m or off")
         if k == "sweep_max_stop" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
             raise NiftyError("sweep_max_stop must be points (a number), 0 for no limit")
+        if k == "sweep_trail_buffer" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
+            raise NiftyError("sweep_trail_buffer must be points (a number), 0 or more")
+        if k == "sweep_exit" and val not in ("trail", "target"):
+            raise NiftyError("sweep_exit must be trail or target")
         if k == "sweep_overlap" and val not in ("stronger", "all"):
             raise NiftyError("sweep_overlap must be stronger or all")
         if k == "sweep_strong" and not isinstance(val, bool):

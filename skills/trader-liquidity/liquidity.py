@@ -19,6 +19,7 @@ It describes; it does not trade. The rule's frozen backtest found no edge (resea
 
 import argparse
 import datetime
+import functools
 import json
 import os
 import sys
@@ -31,6 +32,7 @@ import sweep as S  # noqa: E402
 import tvdraw as TV  # noqa: E402
 import bias as B  # noqa: E402
 import strength as Q  # noqa: E402
+import trail as T  # noqa: E402
 
 STEP = S.STEP
 ACTIVE_BARS = 3          # a setup is "now" if its sweep confirmed within the last 3 bars and it is still open
@@ -100,7 +102,7 @@ def zone_out(z, close, datr):
             "dist": round(near - close, 2), "dist_atr": round((near - close) / datr, 2)}
 
 
-def event_out(e, bars, datr):
+def event_out(e, bars, datr, follow=S.outcome):
     up = e["side"] == "BSL"
     z = e["zone"]
     o = {"kind": e["kind"], "side": e["side"], "bar": N.stamp(e["t"]), "at": e["t"].strftime("%H:%M"),
@@ -111,9 +113,14 @@ def event_out(e, bars, datr):
         o["bars"], o["closes_beyond"] = e["bars"], e["closes_beyond"]
         st = dict(e["setup"])
         if "none" not in st:
-            oc = S.outcome(bars, e["i"], st)
+            oc = follow(bars, e["i"], st)
             st["result"] = {"why": oc["why"], "exit": round(oc["exit"], 2), "R": round(oc["R"], 2),
                             "at": bars[oc["i"]]["t"].strftime("%H:%M")}
+            if getattr(follow, "func", follow) is T.outcome:  # the trailing exit: no target, a moving stop
+                st["exit_model"] = "trail"
+                st["trail_buffer"] = follow.keywords.get("buffer", T.BUFFER) if hasattr(follow, "keywords") else T.BUFFER
+                st["be_level"] = round(st["entry"] + (T.BE_R if st["dir"] == "long" else -T.BE_R) * st["risk"], 2)
+                st["result"].update(stop_now=round(oc["stop_now"], 2), armed=oc["armed"])
         o["setup"] = st
         o["i"] = e["i"]
         if e.get("against"):
@@ -147,6 +154,8 @@ def read(d, cfg):
     bias_on = cfg.get("sweep_bias", "15m") == "15m"
     strong_on = bool(cfg.get("sweep_strong", True))
     max_stop = float(cfg.get("sweep_max_stop", 40) or 0)     # points; 0 = no limit
+    follow = functools.partial(T.outcome, buffer=float(cfg.get("sweep_trail_buffer", T.BUFFER))) \
+        if cfg.get("sweep_exit", "trail") == "trail" else S.outcome
     for k, e in enumerate(events):                            # each setup judged at its own confirming close
         if e["kind"] != "sweep" or "none" in e["setup"]:
             continue
@@ -182,7 +191,7 @@ def read(d, cfg):
                     continue
                 events[held[0]] = dict(h, setup={"none": "replaced by the stronger %s setup (pool %d)" % (
                     e["t"].strftime("%H:%M"), e["zone"]["strength"])}, weak=True)
-            held = (k, S.outcome(today, e["i"], e["setup"])["i"])
+            held = (k, follow(today, e["i"], e["setup"])["i"])
     cur = B.at(prior, today, len(today) - 1)
     o = {"as_of": N.stamp(d["now"]), "session": day.isoformat(), "mode": "live" if d["live"] else "replay",
          "offline": d["offline"], "pre_open": not today, "last_bar": N.stamp(today[-1]["t"]) if today else None,
@@ -190,7 +199,7 @@ def read(d, cfg):
          "day_hl": [min(b["l"] for b in today), max(b["h"] for b in today)] if today else None,
          "prev": {"day": ctx["prev_day"].isoformat(), "h": ctx["pdh"], "l": ctx["pdl"], "c": ctx["pdc"]},
          "bsl": [zone_out(z, close, datr) for z in bsl[:6]], "ssl": [zone_out(z, close, datr) for z in ssl[:6]],
-         "events": [event_out(e, today, datr) for e in events], "pending": [], "now": None,
+         "events": [event_out(e, today, datr, follow) for e in events], "pending": [], "now": None,
          "window": [cfg["no_entries_before"], cfg["no_entries_after"]], "backtest": BACKTEST, "strong_only": strong_on,
          "bias": {"on": bias_on, "trend": cur["trend"], "kind": cur["kind"], "t": N.stamp(cur["t"]) if cur["t"] else None,
                   "level": cur["level"], "text": B.text(cur)}}
@@ -282,12 +291,20 @@ def report(o):
             L.append("         no setup: %s" % st["none"])
             continue
         r = st["result"]
+        trail = st.get("exit_model") == "trail"
         res = {"target": "target hit on the %s bar (%+.1fR)" % (r["at"], r["R"]),
                "stop": "stopped on the %s bar (%+.1fR)" % (r["at"], r["R"]),
-               "time": "flat at the %s close (%+.1fR)" % (r["at"], r["R"]), "open": "open, %+.1fR now" % r["R"]}[r["why"]]
-        L.append("         %s / %s%s: entry %s, stop %s (%s pts%s), target %s (2R) -> %s" % (
+               "breakeven": "out at breakeven on the %s bar (%+.1fR)" % (r["at"], r["R"]),
+               "trail": "trailing stop hit on the %s bar (%+.1fR)" % (r["at"], r["R"]),
+               "time": "flat at the %s close (%+.1fR)" % (r["at"], r["R"]),
+               "open": "open, %+.1fR now%s" % (r["R"], ", stop trailed to %s" % N.num(r["stop_now"])
+                                                if trail and r.get("armed") else "")}[r["why"]]
+        L.append("         %s / %s%s: entry %s, stop %s (%s pts%s), %s -> %s" % (
             st["dir"], st["option"], " [strong: %s]" % st["strength"] if st.get("strength") else "", N.num(st["entry"]),
-            N.num(st["stop"]), n0(st["risk"]), ", widened to the floor" if st["widened"] else "", N.num(st["target"]), res))
+            N.num(st["stop"]), n0(st["risk"]), ", widened to the floor" if st["widened"] else "",
+            "breakeven at %s (+1R), then trail %g pts behind the previous candle" % (N.num(st["be_level"]), st["trail_buffer"])
+            if trail else
+            "target %s (2R)" % N.num(st["target"]), res))
     if o["pending"]:
         L += ["", "IN PROGRESS (pierced, not yet resolved)"]
         for p in o["pending"]:
@@ -300,8 +317,11 @@ def report(o):
         n = o["now"]
         st = n["setup"]
         L += ["", "SETUP NOW (the %s sweep, still open)" % n["sweep_at"],
-              "  %s NIFTY: entry %s, stop %s (%s pts), target %s. Price %s." % (
-                  st["dir"], N.num(st["entry"]), N.num(st["stop"]), n0(st["risk"]), N.num(st["target"]), N.num(n["price"]))]
+              "  %s NIFTY: entry %s, stop %s (%s pts), %s. Price %s." % (
+                  st["dir"], N.num(st["entry"]), N.num(st["stop"]), n0(st["risk"]),
+                  "breakeven at %s (+1R), then the stop trails %g pts behind the previous 5-min candle; no target" % (
+                    N.num(st["be_level"]), st["trail_buffer"])
+                  if st.get("exit_model") == "trail" else "target %s" % N.num(st["target"]), N.num(n["price"]))]
         c = n.get("contract")
         if c and not c.get("error"):
             L.append("  the %s an entry would buy: %s, ask %s, delta %s%s" % (
@@ -477,9 +497,11 @@ def new_events(o, seen):
                         False))
         elif e["kind"] == "sweep":
             st = e["setup"]
-            plan = ("no setup: " + st["none"]) if "none" in st else "%s / %s%s: entry %s, stop %s, target %s" % (
+            plan = ("no setup: " + st["none"]) if "none" in st else "%s / %s%s: entry %s, stop %s, %s" % (
                 st["dir"], st["option"], " [strong: %s]" % st["strength"] if st.get("strength") else "",
-                N.num(st["entry"]), N.num(st["stop"]), N.num(st["target"]))
+                N.num(st["entry"]), N.num(st["stop"]),
+                "breakeven at %s, then trail" % N.num(st["be_level"]) if st.get("exit_model") == "trail" else
+                "target %s" % N.num(st["target"]))
             out.append(("NIFTY %s SWEEP confirmed" % what, "%s %s (%s) swept and closed back. %s" % (e["at"], rng, lab, plan),
                         "none" not in st))
         else:
@@ -612,7 +634,9 @@ def make_entry(d, o, cfg, now, replay):
              "the %s sweep: %s NIFTY from %s, stop %s, target %s (2R)" % (
                  ev["at"], st["dir"], N.num(st["entry"]), N.num(st["stop"]), N.num(st["target"])),
              "next, in order (each one checks the last):",
-             "  python3 %s/trader-exit/exit.py --stop spot --spot-stop %.2f --target-r 2" % (sk, st["stop"]),
+             "  python3 %s/trader-exit/exit.py --stop spot --spot-stop %.2f --target-r 2%s" % (
+                 sk, st["stop"], " --breakeven 0.5 --trail candle --trail-buffer %g" % st["trail_buffer"]
+                 if st.get("exit_model") == "trail" else ""),
              "  python3 %s/trader-budget/size.py" % sk,
              "  python3 %s/trader-risk/check.py" % sk,
              "  python3 %s/trader-broker/paper.py ticket" % sk,

@@ -103,7 +103,8 @@ def size(plan_rec, cfg, led, day, want_lots=None):
         "premium_source": plan_rec["premium"]["source"],
         "bid": plan_rec["premium"].get("bid"), "ask": plan_rec["premium"].get("ask"),
         "setup": plan_rec.get("setup"), "stop_on": pl.get("stop_on", "premium"), "spot_entry": pl.get("spot_entry"),
-        "spot_target": pl.get("spot_target"), "breakeven": pl.get("breakeven"), "be_level": pl.get("be_level"),
+        "spot_target": pl.get("spot_target"), "breakeven": pl.get("breakeven"), "be_level": pl.get("be_level"), "trail": pl.get("trail"),
+        "trail_buffer": pl.get("trail_buffer"),
     }
     return order, limits, {"loss_today": loss_today, "open_risk": st["open_risk"], "room": room}
 
@@ -126,9 +127,12 @@ def cmd_size(a):
                                                        order["contract"]["name"], order["qty"], N.num(order["limit_price"])))
     print("  premium   %s   charges ~%s round trip" % (N.money(order["outlay"]), N.money(order["charges_est"])))
     if order["stop_on"] == "spot":
-        print("  stop on NIFTY %s (premium ~%s) / target %s%s / flat by %s IST" % (
-            N.num(order["spot_stop"]), N.num(order["stop"]), N.num(order["target"]),
-            " / breakeven at NIFTY %s" % N.num(order["be_level"]) if order["be_level"] else "", order["flat_by"]))
+        print("  stop on NIFTY %s (premium ~%s) / %s%s / flat by %s IST" % (
+            N.num(order["spot_stop"]), N.num(order["stop"]),
+            "no resting target (2R reference %s)" % N.num(order["target"]) if order.get("trail") else
+            "target %s" % N.num(order["target"]),
+            " / breakeven at NIFTY %s%s" % (N.num(order["be_level"]), ", then trail the previous 5-min candle"
+                                            if order.get("trail") else "") if order["be_level"] else "", order["flat_by"]))
     else:
         print("  stop %s / target %s%s / flat by %s IST" % (
             N.num(order["stop"]), N.num(order["target"]),

@@ -56,7 +56,14 @@ def ticket_lines(order, v):
         "  price      best ask at fill time (plan %s)%s" % (
             N.num(order["limit_price"]), "" if order["mode"] == "live" else "; replay fills at the plan price"),
     ]
-    if order.get("stop_on") == "spot":
+    if order.get("stop_on") == "spot" and order.get("trail"):
+        lines.append("  stop       NIFTY touches %s (sold at the bid; premium ~%s)   no resting target (2R reference %s)"
+                     % (N.num(order["spot_stop"]), N.num(order["stop"]), N.num(order["target"])))
+        lines.append("  trail      once NIFTY touches %s (+1R) the stop moves to %s, then after each 5-min candle to its %s"
+                     " %s %g pts" % (N.num(order["be_level"]), N.num(order["spot_entry"]),
+                                     "low" if order["side"] == "CE" else "high", "minus" if order["side"] == "CE" else "plus",
+                                     order.get("trail_buffer") or 0))
+    elif order.get("stop_on") == "spot":
         lines.append("  stop       NIFTY touches %s (sold at the bid; premium ~%s)   target %s (resting)   reward:risk %.2f"
                      % (N.num(order["spot_stop"]), N.num(order["stop"]), N.num(order["target"]), order["rr"]))
         if order.get("be_level"):
@@ -101,7 +108,8 @@ def _fill_record(order, price, when, words, cfg, v):
             "approved": {"words": words, "at": N.stamp(N.now_ist()), "risk_at": v["at"]},
             "signal_time": order.get("signal_time"), "setup": order.get("setup"),
             "stop_on": order.get("stop_on", "premium"), "spot_entry": order.get("spot_entry"),
-            "spot_target": order.get("spot_target"), "breakeven": order.get("breakeven"), "be_level": order.get("be_level")}
+            "spot_target": order.get("spot_target"), "breakeven": order.get("breakeven"), "be_level": order.get("be_level"),
+            "trail": order.get("trail"), "trail_buffer": order.get("trail_buffer") or 0.0}
 
 
 def anchor_spot_order(order, fill, spot_now, cfg):
@@ -206,8 +214,9 @@ def cmd_buy(a, cfg):
         N.save_ledger(led, replay)
     print("PAPER FILLED %s: BUY %d x %s @ %s at %s IST (charges %s)" % (
         pos["pos_id"], pos["qty"], pos["name"], N.num(price), when.strftime("%H:%M:%S"), N.money(pos["entry_charges"])))
-    print("  stop %s / target %s%s / flat by %s. Paper cash now %s." % (
-        N.num(pos["stop"]), N.num(pos["target"]),
+    print("  stop %s / %s%s / flat by %s. Paper cash now %s." % (
+        N.num(pos["stop"]), "trailing after breakeven at NIFTY %s, no target" % N.num(pos["be_level"])
+        if pos.get("trail") else "target %s" % N.num(pos["target"]),
         " / spot stop %s" % N.num(pos["spot_stop"]) if pos["spot_stop"] is not None else "", pos["flat_by"],
         N.money(led["cash"])))
     if pos["mode"] == "live":
@@ -225,7 +234,9 @@ def _bar_walk(dh, pos, until, cfg):
     5-minute CLOSE through the spot stop. stop_on 'spot' (the playbook): a NIFTY bar
     TOUCHING the spot stop sells at the option's estimated price at that touch
     (interpolated within the bar, or the open on a gap); once NIFTY touches the
-    breakeven level the stop moves to the entry spot from the next bar.
+    breakeven level the stop moves to the entry spot from the next bar. With trail 'candle' there
+    is no target: after breakeven, each closed NIFTY bar moves the stop to its low (CE) / high
+    (PE) when that is further in the trade's favour (the sweep trail, trail.py).
     Returns ((reason, price, time) or None, last close, {'stop_spot', 'armed'})."""
     day = N.now_ist(pos["entry_time"]).date()
     step = datetime.timedelta(minutes=5)
@@ -245,12 +256,16 @@ def _bar_walk(dh, pos, until, cfg):
             cur = state["stop_spot"]
             if ib and ((ib["l"] <= cur) if up else (ib["h"] >= cur)):
                 px = N.option_at_spot(b, ib, cur, pos["side"])
-                return ("breakeven" if state["armed"] else "stop", px, b["t"] + step), b["c"], state
-            if b["h"] >= pos["target"]:
+                return (stop_reason(pos, state), px, b["t"] + step), b["c"], state
+            if not pos.get("trail") and b["h"] >= pos["target"]:
                 return ("target", max(pos["target"], b["o"]), b["t"] + step), b["c"], state
             be = pos.get("be_level")
             if be and not state["armed"] and ib and ((ib["h"] >= be) if up else (ib["l"] <= be)):
                 state = {"stop_spot": pos["spot_entry"], "armed": True}
+            if pos.get("trail") and state["armed"] and ib:   # the stop follows the bar just closed, a little behind
+                buf = pos.get("trail_buffer") or 0.0
+                state = dict(state, stop_spot=max(state["stop_spot"], ib["l"] - buf) if up else
+                             min(state["stop_spot"], ib["h"] + buf))
         else:
             hit = N.bar_exit(b, pos["stop"], pos["target"])
             if hit:
@@ -296,10 +311,10 @@ def plan_exits(dh, cfg, positions, now, live):
                 reason, price = "time", bid or ltp
             elif pos.get("stop_on") == "spot":
                 if spot is not None and ((spot <= cur) if pos["side"] == "CE" else (spot >= cur)):
-                    reason, price = ("breakeven" if q["state"]["armed"] else "stop"), bid or ltp
+                    reason, price = stop_reason(pos, q["state"]), bid or ltp
             elif ltp is not None and ltp <= pos["stop"]:
                 reason, price = "stop", bid or ltp
-            if not reason and ltp is not None and ltp >= pos["target"]:
+            if not reason and not pos.get("trail") and ltp is not None and ltp >= pos["target"]:
                 reason, price = "target", max(pos["target"], bid or 0)
             if reason and price:
                 exits.append((pos["pos_id"], reason, price, now))
@@ -332,18 +347,27 @@ def manage_once(dh, cfg, now, replay, verbose=True):
         for pos in still:
             q = marks.get(pos["pos_id"]) or {}
             if q.get("ltp") is not None:
-                print("%s  %s ltp %s bid %s%s  (%s, target %s)  open P&L %s" % (
+                print("%s  %s ltp %s bid %s%s  (%s, %s)  open P&L %s" % (
                     now.strftime("%H:%M:%S"), pos["name"], N.num(q["ltp"]), q.get("bid"),
                     "  NIFTY %s" % N.num(q["spot"]) if q.get("spot") else "", stop_text(pos, q.get("state")),
-                    N.num(pos["target"]), N.money(((q.get("bid") or q["ltp"]) - pos["entry"]) * pos["qty"])), flush=True)
+                    "no target" if pos.get("trail") else "target %s" % N.num(pos["target"]),
+                    N.money(((q.get("bid") or q["ltp"]) - pos["entry"]) * pos["qty"])), flush=True)
     return closed, still
+
+
+def stop_reason(pos, state):
+    """What a NIFTY stop touch is called: stop, breakeven, or trail (the stop moved past the entry)."""
+    if not state["armed"]:
+        return "stop"
+    return "breakeven" if state["stop_spot"] == pos["spot_entry"] else "trail"
 
 
 def stop_text(pos, state=None):
     if pos.get("stop_on") != "spot":
         return "stop %s" % N.num(pos["stop"])
     state = state or {"stop_spot": pos["spot_stop"], "armed": False}
-    return "stop NIFTY %s%s" % (N.num(state["stop_spot"]), " (breakeven)" if state["armed"] else "")
+    return "stop NIFTY %s%s" % (N.num(state["stop_spot"]), {"stop": "", "breakeven": " (breakeven)",
+                                                            "trail": " (trailing)"}[stop_reason(pos, state)])
 
 
 def cmd_manage(a, cfg):
@@ -395,9 +419,10 @@ def cmd_positions(a, cfg):
         px = m.get("bid") or m.get("ltp") or p["entry"]
         pnl = (px - p["entry"]) * p["qty"]
         total += pnl
-        print("%s  %s x%d  entry %s  now %s (bid)  P&L %s  %s, target %s  %s" % (
+        print("%s  %s x%d  entry %s  now %s (bid)  P&L %s  %s, %s  %s" % (
             p["pos_id"], p["name"], p["qty"], N.num(p["entry"]), N.num(px), N.money(pnl),
-            stop_text(p, states.get(p["pos_id"])), N.num(p["target"]), m.get("note", "")))
+            stop_text(p, states.get(p["pos_id"])), "no target" if p.get("trail") else "target %s" % N.num(p["target"]),
+            m.get("note", "")))
     print("open P&L %s (before exit charges); cash %s" % (N.money(total), N.money(led["cash"])))
 
 

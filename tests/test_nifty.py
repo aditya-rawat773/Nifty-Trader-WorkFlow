@@ -510,9 +510,9 @@ class PlaybookOrders(unittest.TestCase):
         with self.assertRaises(paper.BrokerError):
             paper.anchor_spot_order(order, 90.0, 1079.0, CFG)                     # NIFTY already through the stop
 
-    def walk(self, ibars, obars):
+    def walk(self, ibars, obars, trail=None, buffer=0):
         order, _, _ = size.size(pb_plan(), CFG, ledger(), D)
-        pos = paper._fill_record(order, 100.0, at("09:30"), "yes", CFG, {"at": "x"})
+        pos = paper._fill_record(dict(order, trail=trail, trail_buffer=buffer), 100.0, at("09:30"), "yes", CFG, {"at": "x"})
         with mock.patch.object(N, "option_bars", lambda *a, **k: obars), \
                 mock.patch.object(N, "index_bars", lambda *a, **k: ibars):
             return paper._bar_walk(None, pos, at("14:30"), CFG)
@@ -537,6 +537,25 @@ class PlaybookOrders(unittest.TestCase):
         ib4 = ohlc([(1125, 1128, 1122, 1125)] * 75)
         ob4 = ohlc([(100, 101, 99, 100)] * 75)
         self.assertEqual(self.walk(ib4, ob4)[0][:3:2], ("time", at("14:00")))
+
+    def test_paper_trail_after_breakeven(self):
+        flat = [(1125, 1128, 1122, 1125)] * 60
+        # 09:30 touches breakeven 1150 (stop -> 1120, then the bar's low 1118 is below it); 09:35 runs on (stop -> 1140);
+        # 09:40 dips to 1138: out on the trail. The option traded through the 130 target on the way: ignored when trailing.
+        ib = ohlc([(0, 0, 0, 0)] * 3 + [(1121, 1152, 1118, 1148), (1148, 1165, 1140, 1160), (1160, 1162, 1138, 1139)] + flat)
+        ob = ohlc([(0, 0, 0, 0)] * 3 + [(100, 120, 99, 118), (118, 140, 116, 138), (138, 139, 125, 126)] +
+                  [(126, 127, 125, 126)] * 60)
+        hit, _, state = self.walk(ib, ob, trail="candle")
+        self.assertEqual((hit[0], hit[2], state["stop_spot"]), ("trail", at("09:45"), 1140))
+        self.assertEqual(paper.stop_text(dict(spot_entry=1120, stop_on="spot"), state), "stop NIFTY 1,140.00 (trailing)")
+        self.assertEqual(self.walk(ib, ob)[0][0], "target")                    # without the trail: the resting target
+        hit, _, state = self.walk(ib, ob, trail="candle", buffer=5)             # 5 pts of space: 1135, the 1138 dip holds
+        self.assertEqual((hit[0], hit[2], state["stop_spot"]), ("trail", at("09:50"), 1135))
+        pl = exitp.plan(PB_ENTRY, CFG, trail="candle")
+        self.assertEqual(pl["trail"], "candle")
+        self.assertTrue(pl["target_rule"].startswith("no resting target"))
+        with self.assertRaises(exitp.ExitError):
+            exitp.plan(PB_ENTRY, CFG, breakeven=0, trail="candle")             # the trail starts at breakeven
 
 
 def walk_days(n=40, seed=7, start=datetime.date(2026, 8, 3), with_fut=False):
@@ -798,7 +817,8 @@ class Liquidity(unittest.TestCase):
     def setUp(self):
         """The rule as frozen: the 15m trend filter off (the bias tests switch it on)."""
         for d in (N.DEFAULTS, CFG):
-            p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False, "sweep_max_stop": 0, "sweep_overlap": "all"})
+            p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False, "sweep_max_stop": 0, "sweep_overlap": "all",
+                                    "sweep_exit": "target"})
             p.start()
             self.addCleanup(p.stop)
 
@@ -1037,6 +1057,46 @@ class Liquidity(unittest.TestCase):
         by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
         self.assertEqual(by[("12:55", "SSL")]["setup"], {"none": "replaced by the stronger 13:00 setup (pool 6)"})
         self.assertIn("strength", by[("13:00", "SSL")]["setup"])
+
+    def test_trail_breakeven_then_the_previous_candle(self):
+        T = liq.T
+        s = {"dir": "long", "entry": 100.0, "risk": 10.0, "stop": 90.0}
+        head = [(100, 101, 99, 100), (100, 105, 98, 104)]
+        cases = (([(104, 111, 103, 110), (110, 115, 108, 114), (114, 116, 112, 113), (113, 114, 111, 111)],
+                  ("trail", 112, 1.2, 5)),                          # +1R at 110, stop 103 -> 108 -> 112, hit
+                 ([(104, 111, 99, 110), (110, 110, 99, 100)], ("breakeven", 100, 0.0, 3)),   # back to the entry
+                 ([(100, 101, 89, 90)], ("stop", 90, -1.0, 2)))     # never reached +1R
+        for rows, want in cases:
+            oc = T.outcome(ohlc(head + rows), 0, s, buffer=0)
+            self.assertEqual((oc["why"], oc["exit"], round(oc["R"], 2), oc["i"]), want, rows)
+        roomy = T.outcome(ohlc(head + cases[0][0]), 0, s, buffer=5)            # 5 pts of space: 100 -> 103 -> 107
+        self.assertEqual((roomy["why"], roomy["stop_now"]), ("open", 107))     # the 111 dip no longer takes it out
+        oc = T.outcome(ohlc(head + [(104, 111, 103, 110), (110, 115, 108, 114)]), 0, s, buffer=0)
+        self.assertEqual((oc["why"], oc["stop_now"], oc["armed"]), ("open", 108, True))   # still running, stop at 108
+        short = T.outcome(ohlc([(100, 101, 99, 100), (100, 101, 89, 90), (90, 93, 88, 92), (92, 95, 91, 94)]), 0,
+                          {"dir": "short", "entry": 100.0, "risk": 10.0, "stop": 110.0}, buffer=0)
+        self.assertEqual((short["why"], short["exit"]), ("trail", 93))   # short: the stop follows candle highs
+
+    def test_trailing_setups_on_the_chart(self):
+        """19 Oct, 12:55 long: +1R reached, the stop trailed, out at 22,921 (vs a -1R stop with the 2R target)."""
+        rules = dict(N.DEFAULTS, sweep_bias="15m", sweep_strong=True, sweep_max_stop=40, sweep_overlap="stronger")
+        o, _ = self.read_1019("15:30", dict(rules, sweep_exit="trail", sweep_trail_buffer=0))
+        st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
+        self.assertEqual((st["exit_model"], st["be_level"], st["result"]["why"], st["result"]["exit"]),
+                         ("trail", 22951.13, "trail", 22921.25))
+        sp = liq.TV.spec(o)
+        line = next(s for s in sp if s["shape"] == "trend_line")
+        self.assertEqual(line["point"]["price"], 22921.25)
+        pos = next(s for s in sp if s["shape"] == "long_position")
+        self.assertEqual(pos["overrides"]["profitLevel"], round((22951.13 - 22920.4) / 0.05))    # the +1R zone
+        self.assertTrue(any("breakeven at 22,951 (+1R), then trail 0 pts behind the previous candle -> trailing stop hit "
+                            "in the 13:10 candle (+0.0R)" in s.get("text", "") for s in sp))
+        o, _ = self.read_1019("15:30", dict(rules, sweep_exit="trail", sweep_trail_buffer=5))
+        st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
+        self.assertEqual((st["trail_buffer"], st["result"]["why"], st["result"]["exit"]), (5, "breakeven", 22920.4))
+        o, _ = self.read_1019("15:30", dict(rules, sweep_exit="target"))
+        st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
+        self.assertEqual((st["result"]["why"], "exit_model" in st), ("stop", False))
 
     def test_bias_is_fixed_when_a_setup_confirms(self):
         """No look-ahead: each sweep's bias uses only bars up to its own close, so later bars never change it."""

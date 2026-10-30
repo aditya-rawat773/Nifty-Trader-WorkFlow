@@ -92,7 +92,8 @@ def spec(o, trades=()):
         if e["kind"] == "sweep":
             st = e["setup"]
             res = st["none"] if "none" in st else {"target": "target", "stop": "stopped", "time": "flat 15:15",
-                                                   "open": "open"}[st["result"]["why"]]
+                                                   "open": "open", "breakeven": "breakeven",
+                                                   "trail": "trailed out"}[st["result"]["why"]]
             text = "%s swept %s (%s) -> %s %s" % (e["side"], e["at"], ", ".join(z["labels"][:2]),
                                                   st.get("dir", "-"), res)
             col = RED if e["side"] == "BSL" else GREEN
@@ -145,30 +146,43 @@ def spec(o, trades=()):
         res = st["result"]
         live = bool(n) and n["bar"] == e["bar"] and n["side"] == e["side"]
         x_t = {"open": upto, "time": ts(day, "15:15")}.get(res["why"]) or ts(day, res["at"]) + 300   # to stop / target
+        trail = st.get("exit_model") == "trail"               # the green zone is then the +1R breakeven trigger
         out.append({"shape": "short_position" if short else "long_position",
                     "point": {"time": e_t, "price": st["entry"]},
                     "point2": {"time": max(x_t, e_t + 600), "price": st["entry"]},
-                    "overrides": {"profitLevel": round(abs(st["target"] - st["entry"]) / TICK),
+                    "overrides": {"profitLevel": round(abs((st["be_level"] if trail else st["target"]) - st["entry"]) / TICK),
                                   "stopLevel": round(abs(st["entry"] - st["stop"]) / TICK), "showPriceLabels": False}})
+        if trail and res.get("armed"):                        # where the stop has trailed to (or went out)
+            out.append({"shape": "trend_line", "point": {"time": max(e_t, x_t - 1800), "price": res["stop_now"]},
+                        "point2": {"time": max(x_t, e_t + 600), "price": res["stop_now"]},
+                        "overrides": {"linecolor": amber, "linewidth": 2, "linestyle": 2}})
         at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
         outside = bool(w) and not w[0] <= at <= w[1]
         strong = " [strong: %s]" % st["strength"] if st.get("strength") else ""
+        exit_ = ("breakeven at %s (+1R), then trail %g pts behind the previous candle" % (
+            "{:,.0f}".format(st["be_level"]), st["trail_buffer"]) if trail else
+                 "target %s" % "{:,.0f}".format(st["target"]))
         if live:                                              # a confirmed setup: where to enter, right now
-            text = "SETUP %s %s%s: enter at the %s candle's close %s (%s:00), stop %s, target %s" % (
+            text = "SETUP %s %s%s: enter at the %s candle's close %s (%s:00), stop %s, %s" % (
                 "SHORT" if short else "LONG", "(PE)" if short else "(CE)", strong, e["at"], "{:,.0f}".format(st["entry"]),
-                at, "{:,.0f}".format(st["stop"]), "{:,.0f}".format(st["target"]))
+                at, "{:,.0f}".format(st["stop"]), exit_)
             if outside:
                 text += " (outside your %s-%s window: risk blocks it)" % (w[0], w[1])
             col = amber
         else:                                                 # past its entry: what the setup did since
             done = {"target": "target hit in the %s candle" % res["at"], "stop": "stop hit in the %s candle" % res["at"],
-                    "time": "flat 15:15", "open": "open"}[res["why"]]
-            text = "%s %s setup%s, not taken: %s sweep, entry %s at %s, stop %s, target %s -> %s" % (
+                    "breakeven": "out at breakeven in the %s candle" % res["at"],
+                    "trail": "trailing stop hit in the %s candle (%+.1fR)" % (res["at"], res["R"]),
+                    "time": "flat 15:15" + (" (%+.1fR)" % res["R"] if trail else ""),
+                    "open": "open" + (", stop trailed to %s" % "{:,.0f}".format(res["stop_now"])
+                                      if trail and res.get("armed") else "")}[res["why"]]
+            text = "%s %s setup%s, not taken: %s sweep, entry %s at %s, stop %s, %s -> %s" % (
                 "SHORT" if short else "LONG", "(PE)" if short else "(CE)", strong, e["at"], "{:,.0f}".format(st["entry"]), at,
-                "{:,.0f}".format(st["stop"]), "{:,.0f}".format(st["target"]), done)
+                "{:,.0f}".format(st["stop"]), exit_ if trail else "target %s" % "{:,.0f}".format(st["target"]), done)
             if outside:
                 text += " (outside your %s-%s window)" % (w[0], w[1])
-            col = {"target": GREEN, "stop": RED}.get(res["why"], GREY)
+            col = {"target": GREEN, "stop": RED}.get(res["why"]) or (
+                (GREEN if res["R"] > 0 else RED) if res["why"] in ("trail", "time") else GREY)
         out.append({"shape": "text", "point": {"time": e_t, "price": st["stop"]}, "text": text,
                     "overrides": {"color": col, "fontsize": 12, "bold": True, "fillBackground": True,
                                   "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}})
