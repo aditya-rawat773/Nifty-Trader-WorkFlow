@@ -142,6 +142,15 @@ def contract(dh, cfg, day, opt_side, at_spot):
             "ask": row.get("ask") or row.get("ltp"), "ltp": row.get("ltp"), "iv": row.get("iv"), "delta": row.get("delta")}
 
 
+def window_setups(events, cfg):
+    """The frozen rule gives no setup to a sweep confirming after 14:30; live, your entry window decides:
+    a sweep confirming by `no_entries_after` (e.g. 15:00) keeps the setup sweep.py computed."""
+    last = N.parse_hhmm(cfg["no_entries_after"])
+    return [dict(e, setup={k: v for k, v in e["setup"].items() if k != "none"})
+            if e["kind"] == "sweep" and e["setup"].get("none", "").startswith("confirmed after")
+            and (e["t"] + STEP).time() <= last else e for e in events]
+
+
 def read(d, cfg):
     day, today, prior = d["day"], d["today"], d["prior"]
     datr = S.atr_for(prior, day)
@@ -152,6 +161,7 @@ def read(d, cfg):
     close = today[-1]["c"] if today else ctx["pdc"]
     bsl, ssl = S.pools_at(ctx, today, len(today))
     bias_on = cfg.get("sweep_bias", "15m") == "15m"
+    events = window_setups(events, cfg)
     strong_on = bool(cfg.get("sweep_strong", True))
     max_stop = float(cfg.get("sweep_max_stop", 40) or 0)     # points; 0 = no limit
     follow = functools.partial(T.outcome, buffer=float(cfg.get("sweep_trail_buffer", T.BUFFER))) \

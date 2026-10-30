@@ -71,7 +71,7 @@ Run these in order. Stop at the first error and show it to the user; never work 
    - Flat by 15:15.
    - With `sweep_exit` "target", the command has no `--breakeven`/`--trail` and puts a resting premium target at 2R instead.
 4. **Budget:** `size.py` sizes it in whole lots inside max loss per trade, daily loss room, outlay, cash and max lots.
-5. **Risk:** `check.py` returns PASS or BLOCK with every reason. **Sweeps before 09:30 or after 14:30 are blocked** by your entry window. A BLOCK ends it: report the reasons.
+5. **Risk:** `check.py` returns PASS or BLOCK with every reason. **Sweeps outside your entry window (`no_entries_before` to `no_entries_after`, now 09:30–15:00) are blocked.** Flat by stays at 15:15, so a 15:00 entry has at most 15 minutes. A BLOCK ends it: report the reasons.
 6. **Ticket:** `paper.py ticket`. Show the ticket to the user exactly as printed: contract, lots, entry, NIFTY stop, target, ₹ at risk, R:R.
 7. **Ask for a yes.** Fill only after the user says yes in this conversation. Then:
    ```bash

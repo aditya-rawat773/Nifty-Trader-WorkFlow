@@ -112,7 +112,7 @@ Levels within 2 × tol of the nearest one form a **zone**:
 - BSL sweep → short (a PE). SSL sweep → long (a CE).
 - Entry at the confirming close.
 - Stop beyond the sweep's extreme + 0.05 ATR, at least max(20 pts, 0.10 ATR) from the entry.
-- No setup if the stop is over 0.60 ATR away, or the sweep confirms after 14:30.
+- No setup if the stop is over 0.60 ATR away, or the sweep confirms after 14:30. Live, the end of your entry window (`no_entries_after`, now 15:00) replaces the 14:30 cutoff. Everything tested used 14:30.
 - Target 2R. Flat by 15:15.
 - The result shown uses the stop first when a bar touches both.
 

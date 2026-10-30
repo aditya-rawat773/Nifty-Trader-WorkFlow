@@ -1098,6 +1098,17 @@ class Liquidity(unittest.TestCase):
         st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
         self.assertEqual((st["result"]["why"], "exit_model" in st), ("stop", False))
 
+    def test_late_sweeps_follow_your_entry_window(self):
+        rows = [(1030, 1035, 1025, 1030)] * 64 + [(1030, 1058, 1029, 1055), (1055, 1057, 1040, 1042)]   # 14:35 / 14:40
+        ctx, today = self.day(rows)
+        ev = sw.scan(ctx, today)[0]
+        e = next(x for x in ev if x["kind"] == "sweep")
+        self.assertEqual(e["setup"]["none"], "confirmed after 14:30")                  # the frozen rule
+        kept = next(x for x in liq.window_setups(ev, dict(CFG, no_entries_after="15:00")) if x["kind"] == "sweep")
+        self.assertEqual((kept["setup"]["entry"], kept["setup"]["stop"], "none" in kept["setup"]), (1042, 1062, False))
+        same = next(x for x in liq.window_setups(ev, dict(CFG, no_entries_after="14:30")) if x["kind"] == "sweep")
+        self.assertIn("none", same["setup"])
+
     def test_bias_is_fixed_when_a_setup_confirms(self):
         """No look-ahead: each sweep's bias uses only bars up to its own close, so later bars never change it."""
         on = dict(CFG, sweep_bias="15m")
