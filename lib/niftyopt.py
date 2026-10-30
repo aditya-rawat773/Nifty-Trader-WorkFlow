@@ -94,6 +94,8 @@ DEFAULTS = {
     "sweep_htf_labels": True,     # sweeps: name 15m / 45m / daily swings, this week's and last month's high / low
                                   # inside each pool (labels only; the grade does not change)
     "sweep_weak_pools": True,     # sweeps: a weak pool (one level) with a pin bar / engulfing is a setup too
+    "sweep_stop_floor": 0.07,     # sweeps: the stop at least max(sweep_stop_floor_pts, this x daily ATR) from the
+    "sweep_stop_floor_pts": 15,   # entry (the frozen rule: 0.10 and 20)
     "sweep_max_stop": 40,         # sweeps: no setup if the NIFTY stop is more than this many points away; 0 = no limit
     "flat_by": "15:15",
     "min_premium": 20,
@@ -1463,6 +1465,9 @@ def _cmd_config(a):
             raise NiftyError("sweep_bias must be 15m or off")
         if k == "sweep_max_stop" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
             raise NiftyError("sweep_max_stop must be points (a number), 0 for no limit")
+        if k in ("sweep_stop_floor", "sweep_stop_floor_pts") and not (
+                isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
+            raise NiftyError("%s must be a number, 0 or more" % k)
         if k == "sweep_trail_style" and val not in ("atr", "candle"):
             raise NiftyError("sweep_trail_style must be atr or candle")
         if k == "sweep_trail_atr" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0):

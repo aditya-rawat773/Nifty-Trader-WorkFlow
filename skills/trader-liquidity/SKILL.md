@@ -119,7 +119,7 @@ These are **labels only**: the grade, the pools and the setups don't change. Add
 **Setup**
 - BSL sweep → short (a PE). SSL sweep → long (a CE).
 - Entry at the confirming close.
-- Stop beyond the sweep's extreme + 0.05 ATR, at least max(20 pts, 0.10 ATR) from the entry.
+- Stop beyond the sweep's extreme + 0.05 ATR, at least max(20 pts, 0.10 ATR) from the entry. Live, the minimum is max(15 pts, 0.07 ATR) (rules `sweep_stop_floor`, `sweep_stop_floor_pts`; below).
 - No setup if the stop is over 0.60 ATR away, or the sweep confirms after 14:30. Live, the end of your entry window (`no_entries_after`, now 15:00) replaces the 14:30 cutoff. Everything tested used 14:30.
 - Target 2R. Flat by 15:15.
 - The result shown uses the stop first when a bar touches both.
@@ -184,7 +184,19 @@ The ATR trail also had the smallest drawdown (−25R). It is still about zero (t
 This is checked first. A sweep whose NIFTY stop (the extreme ± 0.05 ATR, widened to the floor) is more than 40 points from the entry is no setup.
 - It's hidden like the others; the text read says "stop 61 pts away, over the 40-pt limit".
 - A WATCH box is dropped once the pierce has already gone too far for the stop to fit.
-- The floor is max(20, 0.10 ATR): 33 points at today's ATR of 330. So setups only exist with stops of about 33–40 points, and none at all if the ATR is over 400.
+- **Minimum stop:** max(**15 points**, **0.07 × daily ATR**), which is 23 points at an ATR of 330. The frozen rule's minimum was max(20, 0.10 ATR), 33 points; it pushed every small-wick sweep out to 33. Setups now exist with stops of about 23–40 points, and none if the ATR is over about 570.
+- **Tested, May 2024 – Oct 2026**, spot, the live rules:
+
+| stop rule | trades | 2.5-yr total | avg stop |
+| --- | --- | --- | --- |
+| **40-pt cap, minimum 15 / 0.07 ATR (live)** | 547 | **+6.1R** | 29 pts |
+| 40-pt cap, minimum 20 / 0.10 ATR | 539 | +4.5R | 29 pts |
+| 50-pt cap | 669 | −18.1R | 33 pts |
+| no cap | 785 | −42.6R | |
+| fixed 40-pt stop | 803 | −49.5R | |
+| stop right at the wick | 768 | −73.7R | |
+
+  Tightening the 0.05 ATR space beyond the wick was much worse: price often re-tests the wick.
 
 ## One setup at a time: the stronger stays (rule `sweep_overlap`: "stronger" by default, "all" keeps both)
 

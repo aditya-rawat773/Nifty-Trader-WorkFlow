@@ -155,6 +155,34 @@ def window_setups(events, cfg):
             and (e["t"] + STEP).time() <= last else e for e in events]
 
 
+def restop(events, datr, floor_atr, floor_pts):
+    """Rules sweep_stop_floor / sweep_stop_floor_pts: the frozen setup's stop (the sweep's extreme -+ 0.05 daily
+    ATR) with another minimum distance from the entry than its max(20 pts, 0.10 ATR). Live: max(15, 0.07 ATR);
+    on May 2024 - Oct 2026 with the 40-pt cap that was +6.1R against +4.5R, a small difference (avg stop 29 pts)."""
+    out = []
+    for e in events:
+        st = e.get("setup") or {}
+        if e["kind"] != "sweep" or ("none" in st and not st["none"].startswith("stop")):
+            out.append(e)
+            continue
+        up = e["side"] == "BSL"
+        d = -1 if up else 1
+        entry = st["entry"]
+        stop = e["ext"] + S.BUF_ATR * datr if up else e["ext"] - S.BUF_ATR * datr
+        risk, lo = abs(entry - stop), max(floor_pts, floor_atr * datr)
+        widened = risk < lo
+        if widened:
+            risk, stop = lo, entry - d * lo
+        new = {k: v for k, v in st.items() if k != "none"}
+        new.update(stop=round(stop, 2), risk=round(risk, 2), target=round(entry + d * S.TARGET_R * risk, 2), widened=widened)
+        if risk > S.MAX_RISK_ATR * datr:
+            new["none"] = "stop %.0f pts away, over %.2f ATR" % (risk, S.MAX_RISK_ATR)
+        elif st.get("none", "").startswith("confirmed after"):
+            new["none"] = st["none"]
+        out.append(dict(e, setup=new))
+    return out
+
+
 def read(d, cfg):
     day, today, prior = d["day"], d["today"], d["prior"]
     datr = S.atr_for(prior, day)
@@ -175,6 +203,9 @@ def read(d, cfg):
         events = [dict(e, zone=tag(e["zone"], e["j"])) for e in events]
         pending = [dict(x, zone=tag(x["zone"], x["j"])) for x in pending]
     bias_on = cfg.get("sweep_bias", "15m") == "15m"
+    floor = (float(cfg.get("sweep_stop_floor", 0.07)), float(cfg.get("sweep_stop_floor_pts", 15)))
+    if floor != (S.MIN_RISK_ATR, S.MIN_RISK_PTS):            # another minimum stop than the frozen rule's
+        events = restop(events, datr, *floor)
     events = window_setups(events, cfg)
     strong_on = bool(cfg.get("sweep_strong", True))
     weak_ok = bool(cfg.get("sweep_weak_pools", True))       # a weak pool with a rejection candle is a setup too

@@ -829,7 +829,7 @@ class Liquidity(unittest.TestCase):
         for d in (N.DEFAULTS, CFG):
             p = mock.patch.dict(d, {"sweep_bias": "off", "sweep_strong": False, "sweep_max_stop": 0, "sweep_overlap": "all",
                                     "sweep_exit": "target", "sweep_htf_labels": False, "sweep_weak_pools": False,
-                                    "sweep_trail_style": "candle"})
+                                    "sweep_trail_style": "candle", "sweep_stop_floor": 0.10, "sweep_stop_floor_pts": 20})
             p.start()
             self.addCleanup(p.stop)
 
@@ -1159,6 +1159,18 @@ class Liquidity(unittest.TestCase):
         off, _ = self.read_1019("09:27")
         self.assertEqual([(z["lo"], z["hi"], z["tier"]) for z in o["bsl"] + o["ssl"]],
                          [(z["lo"], z["hi"], z["tier"]) for z in off["bsl"] + off["ssl"]])   # same pools, same grades
+
+    def test_lower_minimum_stop(self):
+        """The PDH sweep's stop is 18 pts (1058 + 0.05 x 40): the frozen rule widens it to 20; max(15, 0.07 ATR) keeps 18."""
+        ctx, today = self.day([(1032, 1040, 1028, 1038), (1038, 1046, 1036, 1045), (1045, 1058, 1044, 1055),
+                               (1055, 1057, 1040, 1042)])
+        ev = sw.scan(ctx, today)[0]
+        e = next(x for x in ev if x["kind"] == "sweep")
+        self.assertEqual((e["setup"]["stop"], e["setup"]["risk"], e["setup"]["widened"]), (1062, 20, True))
+        new = next(x for x in liq.restop(ev, 40.0, 0.07, 15) if x["kind"] == "sweep")["setup"]
+        self.assertEqual((new["stop"], new["risk"], new["target"], new["widened"]), (1060, 18, 1006, False))
+        wide = next(x for x in liq.restop(ev, 40.0, 0.07, 25) if x["kind"] == "sweep")["setup"]
+        self.assertEqual((wide["stop"], wide["risk"], wide["widened"]), (1067, 25, True))
 
     def test_bias_is_fixed_when_a_setup_confirms(self):
         """No look-ahead: each sweep's bias uses only bars up to its own close, so later bars never change it."""
