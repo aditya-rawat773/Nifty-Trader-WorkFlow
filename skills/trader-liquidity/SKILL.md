@@ -191,7 +191,7 @@ While a setup is open, a 5-minute candle that **closes across a key level in the
 - At most `sweep_pyramid_max` (2) adds. `sweep_pyramid_after_r` (0) > 0 waits until the trade has gone that many R; 1 = only once the stop is at breakeven.
 - Every lot rides the trade's own NIFTY stop (breakeven at +1R, then the trail) and goes out with it. The broker keeps one position: the average premium, the first fill's risk for the R, and each add listed.
 
-**The test** (research/pyramid_grid.py, May 2024 – 30 Oct 2026, spot, the live rules, 321 trades after max 3 a day / done after 2 stops; 1 lot + at most 2 adds of 1 lot, each filled at its trigger close; R after ₹84 a lot on the 1-lot risk). Twenty add rules; the pick was fixed before the run: most R in Sep 2025 – Oct 2026 among rules whose adds also made money in May 2024 – Aug 2025. Rerun on 2 Nov after the weak-pool fix (research/pyramid-grid.md).
+**The test** (research/pyramid_grid.py, May 2024 – 30 Oct 2026, spot, the live rules, 321 trades after max 3 a day / done after 2 stops; 1 lot + at most 2 adds of 1 lot, each filled at its trigger close; R after ₹84 a lot on the 1-lot risk). Twenty add rules; the pick was fixed before the run: most R in Sep 2025 – Oct 2026 among rules whose adds also made money in May 2024 – Aug 2025. Rerun on 2 Nov after the weak-pool fix (research/pyramid-grid.md), with the 15m trend filter on; with it off (the user's config since 2 Nov) the live add rule makes +100.7R, see the trend filter section.
 
 | add rule | Sep 25–Oct 26 | May 24–Aug 25 | 2.5 yrs | worst drawdown |
 | --- | --- | --- | --- | --- |
@@ -255,7 +255,7 @@ The sweep notes ask for a level many traders can see and a visible rejection the
 
 **Hidden:** anything else is hidden like counter-trend setups: no marker, box, label or alert, and `entry` refuses it. The text read says "not strong: …".
 
-**How often:** with all the live rules, about 2.5 setups a week (May 2024 – Oct 2026). Not tested for P&L.
+**How often:** with the other default rules, about 2.5 setups a week with the 15m trend filter and about 4 with it off (May 2024 – Oct 2026). Not tested for P&L.
 
 ## The 15m trend filter (on by default: rule `sweep_bias`, "15m" or "off"; `size.py rules sweep_bias=off` turns it off)
 
@@ -276,6 +276,8 @@ The notes have no trend step: every pool is judged on its own, so a range day gi
 | against (the hidden ones), out of sample | 745 | −0.103 | −2.0 |
 
 It fails the same pass bar. It keeps 30% of setups. The gain over the frozen rule (+0.04R out of sample, t 0.5) is within noise. Say so whenever the filter comes up, and don't tune it on these numbers.
+
+**Rules grid, 2 Nov** (research/rules_grid.py, research/rules-grid.md): with today's live rules (strong setups, 40-pt cap, the 1.5 ATR trail, level-cross adds) the filter cost R. Off, the same rules made **+100.7R** against +58.1R with it (May 2024 – Oct 2026, spot), better in both halves (+36.9R vs +19.2R, +63.8R vs +38.9R) with the same drawdown (−35R vs −34R), on 525 trades against 321. The EMA 9/21 (5m, 15m), close-vs-EMA 21 and session-average (no volume, a VWAP stand-in) trend rules did no better than off. The user's config has had `sweep_bias=off` since 2 Nov. The grid's own top config (EMA 9/21 15m, every pool, candle trail, adds at +0.5R / +1R, +122.7R) was fragile and failed its walk-forward check, so it was not used.
 
 ## Files
 
