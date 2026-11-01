@@ -191,24 +191,26 @@ While a setup is open, a 5-minute candle that **closes across a key level in the
 - At most `sweep_pyramid_max` (2) adds. `sweep_pyramid_after_r` (0) > 0 waits until the trade has gone that many R; 1 = only once the stop is at breakeven.
 - Every lot rides the trade's own NIFTY stop (breakeven at +1R, then the trail) and goes out with it. The broker keeps one position: the average premium, the first fill's risk for the R, and each add listed.
 
-**The test** (research/pyramid_grid.py, May 2024 – Oct 2026, spot, the live rules, 524 trades after max 3 a day / done after 2 stops; 1 lot + at most 2 adds of 1 lot, each filled at its trigger close; R after ₹84 a lot on the 1-lot risk). Twenty add rules; the pick was fixed before the run: most R in Sep 2025 – Oct 2026 among rules whose adds also made money in May 2024 – Aug 2025.
+**The test** (research/pyramid_grid.py, May 2024 – 30 Oct 2026, spot, the live rules, 321 trades after max 3 a day / done after 2 stops; 1 lot + at most 2 adds of 1 lot, each filled at its trigger close; R after ₹84 a lot on the 1-lot risk). Twenty add rules; the pick was fixed before the run: most R in Sep 2025 – Oct 2026 among rules whose adds also made money in May 2024 – Aug 2025. Rerun on 2 Nov after the weak-pool fix (research/pyramid-grid.md).
 
 | add rule | Sep 25–Oct 26 | May 24–Aug 25 | 2.5 yrs | worst drawdown |
 | --- | --- | --- | --- | --- |
-| **level cross, max 2 (live)** | **+34.0R** | **+31.1R** | **+65.1R** | −39.3R |
-| level cross after +1R, max 2 | +28.1R | +21.7R | +49.7R | −28.9R |
-| reach +1R, then +2R | +27.3R | +26.5R | +53.8R | −43.5R |
-| 5m break of structure, max 2 | +6.2R | +5.8R | +12.0R | −40.2R |
-| no adds | +5.6R | +1.2R | +6.8R | −24.6R |
+| reach +1R, then +2R (the pick) | +40.9R | +27.1R | +67.9R | −42.3R |
+| level cross after +1R, max 2 | +39.7R | +15.4R | +55.1R | −28.2R |
+| **level cross, max 2 (live)** | **+37.1R** | **+19.8R** | **+56.9R** | −37.8R |
+| 5m break of structure, max 2 | +18.5R | +15.4R | +33.9R | −41.9R |
+| no adds | +8.5R | +5.3R | +13.8R | −21.5R |
+
+By the fixed pick, "reach +1R, then +2R" now wins; the live rule is fifth of twenty, 3.8R behind (paired t 0.3). Before the fix, when weak pools against the 15m trend still gave setups (548 instead of 324), the live rule won with +65.1R.
 
 Say these with it, always:
-- The top five rules are within noise of each other (paired t 0.3–0.4); the extra R from adding has t 1.5 over 2.5 years.
-- Adding only leans into trend days. The setup itself is still about breakeven, so adds magnify what is there; they can't make an edge. The drawdown is bigger (−39R vs −25R).
+- The top five rules are within noise of each other (paired t 0.1–0.3); the extra R from the live rule's adds has t 1.3 over 2.5 years (the pick's 1.6).
+- Adding only leans into trend days. The setup itself is still about breakeven, so adds magnify what is there; they can't make an edge. The drawdown is bigger (−38R vs −22R).
 - About half the adds come before +1R, while the stop is still the original one. `sweep_pyramid_after_r=1` is the after-breakeven version.
 - Sized as tested: while adds are on, `/trader-budget` makes a sweep entry and each add `sweep_pyramid_lots` (1) lot, so a trade is 3 lots at most, and `/trader-risk` blocks a bigger one.
 - `/trader-risk` checks an add as part of its trade: the whole position's loss at the stop now must fit `max_loss_per_trade`.
 
-The live `liquidity.read` reproduces the test exactly (same 547 setups, 293 adds, +65.1R).
+The live `liquidity.read` reproduces the test exactly (same 324 setups, 182 adds, +56.9R).
 
 ## Stop limit (rule `sweep_max_stop`: 40 points by default, 0 = none)
 
@@ -228,6 +230,8 @@ This is checked first. A sweep whose NIFTY stop (the extreme ± 0.05 ATR, widene
 | stop right at the wick | 768 | −73.7R | |
 
   Tightening the 0.05 ATR space beyond the wick was much worse: price often re-tests the wick.
+
+  These rows were measured before the 2 Nov fix, when weak pools against the 15m trend still gave setups. With the fix the live row is 324 setups, +10.5R, average stop 29 pts (to 30 Oct 2026); the other rows weren't rerun.
 
 ## One setup at a time: the stronger stays (rule `sweep_overlap`: "stronger" by default, "all" keeps both)
 
@@ -251,7 +255,7 @@ The sweep notes ask for a level many traders can see and a visible rejection the
 
 **Hidden:** anything else is hidden like counter-trend setups: no marker, box, label or alert, and `entry` refuses it. The text read says "not strong: …".
 
-**How often:** with the trend filter, about 1.5 setups a week. Not tested for P&L.
+**How often:** with all the live rules, about 2.5 setups a week (May 2024 – Oct 2026). Not tested for P&L.
 
 ## The 15m trend filter (on by default: rule `sweep_bias`, "15m" or "off"; `size.py rules sweep_bias=off` turns it off)
 
