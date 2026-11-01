@@ -1085,9 +1085,8 @@ class Liquidity(unittest.TestCase):
         week = [b for x in d["prior"] if datetime.date(2026, 10, 12) <= x <= datetime.date(2026, 10, 16) for b in d["prior"][x]]
         self.assertEqual(ctx["pwh"], max(b["h"] for b in week))                         # the week of 12-16 Oct, not 5-9 Oct
 
-    def read_1019(self, hhmm="09:27", cfg=None):
+    def read_1019(self, hhmm="09:27", cfg=None, d=datetime.date(2026, 10, 19)):
         days = fixture_days()
-        d = datetime.date(2026, 10, 19)
         prior = {x: v for x, v in days.items() if x < d}
         today = [b for b in days[d] if b["t"] + datetime.timedelta(minutes=5) <= at(hhmm, d)]
         dd = {"day": d, "now": at(hhmm, d), "prior": prior, "today": today, "dh": None, "offline": "test", "live": False}
@@ -1169,6 +1168,27 @@ class Liquidity(unittest.TestCase):
         self.assertTrue(any(t.startswith("LONG (CE) setup [strong pool, pin bar (12:55 candle), against") for t in texts))
         early, _ = self.read_1019("09:21", both)                  # PDH + prior week high pierced against the uptrend
         self.assertTrue(any(s.get("text", "").startswith("WATCH: SHORT (PE)") for s in liq.TV.spec(early)))
+
+    def test_against_the_trend_a_weak_pool_is_never_enough(self):
+        """15 Oct, weak pools on: the 10:15 and 10:35 weak-pool pin bars are shorts against the 15m uptrend, so no
+        setup and no WATCH; the 09:35 medium-pool pin bar against it stays, and 16 Oct's weak pool with the trend too."""
+        rules = dict(CFG, sweep_bias="15m", sweep_strong=True, sweep_weak_pools=True)
+        d = datetime.date(2026, 10, 15)
+        o, _ = self.read_1019("15:30", rules, d)
+        by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
+        self.assertEqual(by[("09:35", "BSL")]["setup"]["strength"],
+                         "medium pool, pin bar (09:35 candle), against the 15m uptrend (CHoCH, Thu 09:15 candle)")
+        for hhmm in ("10:15", "10:35"):
+            self.assertEqual(by[(hhmm, "BSL")]["zone"]["tier"], "weak")
+            self.assertEqual(by[(hhmm, "BSL")]["setup"],
+                             {"none": "against the 15m uptrend (CHoCH, Thu 09:15 candle): the swept pool is weak"})
+            self.assertTrue(by[(hhmm, "BSL")]["against"])
+        self.assertFalse(any(t.startswith("BSL swept 10:") for t in (s.get("text", "") for s in liq.TV.spec(o))))
+        early, _ = self.read_1019("09:30", rules, d)              # weak pools pierced against the uptrend: no WATCH
+        self.assertEqual([p for p in early["pending"] if p["zone"]["tier"] == "weak"], [])
+        o, _ = self.read_1019("15:30", rules, datetime.date(2026, 10, 16))
+        kept = next(e for e in o["events"] if e["kind"] == "sweep" and (e["at"], e["side"]) == ("09:35", "SSL"))
+        self.assertEqual(kept["setup"]["strength"], "weak pool, pin bar (09:35 candle)")    # with the trend: still a setup
 
     def test_a_stop_over_the_limit_is_no_setup(self):
         """19 Oct with the default rules: only the 12:55 long has its stop within 40 pts (31)."""

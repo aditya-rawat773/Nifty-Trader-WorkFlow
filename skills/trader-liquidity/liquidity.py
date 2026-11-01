@@ -270,6 +270,8 @@ def read(d, cfg):
         if bias_on:                                           # with the 15m trend
             b = B.at(prior, today, e["i"])
             if not B.allows(b, e["setup"]["dir"]):
+                if strong_on and ok and e["zone"]["tier"] == "weak":
+                    ok, why = False, "the swept pool is weak"  # against it a weak pool is never enough
                 if strong_on and ok:                          # against it: only a strong setup (same bar as with it)
                     events[k] = dict(e, setup=dict(e["setup"], strength="%s, against the %s" % (why, B.text(b))),
                                      counter=True)
@@ -309,10 +311,11 @@ def read(d, cfg):
     for x in pending:
         z = x["zone"]
         up = z["side"] == "BSL"
-        if bias_on and not B.allows(cur, "short" if up else "long") and not strong_on:
+        against = bias_on and not B.allows(cur, "short" if up else "long")
+        if against and not strong_on:
             continue                                          # its sweep would be against the trend: no WATCH
-        if strong_on and z["tier"] == "weak" and not weak_ok:
-            continue                                          # a weak pool never gives a strong setup
+        if strong_on and z["tier"] == "weak" and (against or not weak_ok):
+            continue                                          # a weak pool never gives a strong setup (against the trend)
         if max_stop and abs(x["ext"] - x["confirm_level"]) + S.BUF_ATR * datr > max_stop:
             continue                                          # the stop would already be over the limit
         o["pending"].append({"side": z["side"], "zone": zone_out(z, close, datr), "since": x["since"].strftime("%H:%M"),
