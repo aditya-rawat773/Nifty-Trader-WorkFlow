@@ -143,22 +143,22 @@ def spec(o, trades=()):
         short = st["dir"] == "short"
         e_t = stamp_ts(e["bar"]) + 300                        # the confirming candle's close
         out += add_shapes(st, day, upto)                      # where lots were (or can be) added, taken or not
+        res = st["result"]
+        x_t = {"open": upto, "time": ts(day, "15:15")}.get(res["why"]) or ts(day, res["at"]) + 300   # to stop / target
+        trail = st.get("exit_model") == "trail"               # the green zone is then the +1R breakeven trigger
+        if trail and res.get("armed"):                        # where the stop has trailed to (or went out), taken or not
+            out.append({"shape": "trend_line", "point": {"time": max(e_t, x_t - 1800), "price": res["stop_now"]},
+                        "point2": {"time": max(x_t, e_t + 600), "price": res["stop_now"]},
+                        "overrides": {"linecolor": amber, "linewidth": 2, "linestyle": 2}})
         if any(abs(stamp_ts(t["entry_time"]) - e_t) <= 900 and (t["side"] == "PE") == short
                for t in trades if t.get("entry_time")):
             continue                                          # taken: the paper trade is drawn instead
-        res = st["result"]
         live = bool(n) and n["bar"] == e["bar"] and n["side"] == e["side"]
-        x_t = {"open": upto, "time": ts(day, "15:15")}.get(res["why"]) or ts(day, res["at"]) + 300   # to stop / target
-        trail = st.get("exit_model") == "trail"               # the green zone is then the +1R breakeven trigger
         out.append({"shape": "short_position" if short else "long_position",
                     "point": {"time": e_t, "price": st["entry"]},
                     "point2": {"time": max(x_t, e_t + 600), "price": st["entry"]},
                     "overrides": {"profitLevel": round(abs((st["be_level"] if trail else st["target"]) - st["entry"]) / TICK),
                                   "stopLevel": round(abs(st["entry"] - st["stop"]) / TICK), "showPriceLabels": False}})
-        if trail and res.get("armed"):                        # where the stop has trailed to (or went out)
-            out.append({"shape": "trend_line", "point": {"time": max(e_t, x_t - 1800), "price": res["stop_now"]},
-                        "point2": {"time": max(x_t, e_t + 600), "price": res["stop_now"]},
-                        "overrides": {"linecolor": amber, "linewidth": 2, "linestyle": 2}})
         at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
         outside = bool(w) and not w[0] <= at <= w[1]
         strong = " [%s]" % st["strength"] if st.get("strength") else ""
@@ -194,16 +194,17 @@ def spec(o, trades=()):
         e_t = stamp_ts(t["entry_time"])
         x_t = max(stamp_ts(t["exit_time"]) if t.get("exit_time") else upto, e_t + 600)
         long_ = t["side"] == "CE"
+        top = t["be_level"] if t.get("trail") and t.get("be_level") is not None else t["spot_target"]   # trailing: no target
         out.append({"shape": "long_position" if long_ else "short_position",
                     "point": {"time": e_t, "price": t["spot_entry"]}, "point2": {"time": x_t, "price": t["spot_entry"]},
-                    "overrides": {"profitLevel": round(abs(t["spot_target"] - t["spot_entry"]) / TICK),
+                    "overrides": {"profitLevel": round(abs(top - t["spot_entry"]) / TICK),
                                   "stopLevel": round(abs(t["spot_entry"] - t["spot_stop"]) / TICK),
                                   "showPriceLabels": False}})
         pnl = t.get("pnl")
         label = "%s %s x%d  %s" % ("LONG" if long_ else "SHORT", t["name"], t["lots"],
                                    "open" if pnl is None else "%s (%s)" % (t.get("reason", ""), N.money(pnl)))
         col = GREY if pnl is None else GREEN if pnl > 0 else RED
-        out.append({"shape": "text", "point": {"time": e_t, "price": t["spot_target"]}, "text": label,
+        out.append({"shape": "text", "point": {"time": e_t, "price": top}, "text": label,
                     "overrides": {"color": col, "fontsize": 12, "bold": True, "fillBackground": True,
                                   "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}})
     return out

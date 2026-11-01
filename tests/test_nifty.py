@@ -1274,6 +1274,15 @@ class Liquidity(unittest.TestCase):
         self.assertEqual(pos["overrides"]["profitLevel"], round((22951.13 - 22920.4) / 0.05))    # the +1R zone
         self.assertTrue(any("breakeven at 22,951 (+1R), then trail 0 pts behind the previous candle -> trailing stop hit "
                             "in the 13:10 candle (+0.0R)" in s.get("text", "") for s in sp))
+        trade = {"side": "CE", "name": "NIFTY 20 OCT 22900 CE", "lots": 1, "entry_time": "2026-10-19 13:00:00",
+                 "spot_entry": 22920.4, "spot_stop": st["stop"], "spot_target": st["target"], "setup": "sweep",
+                 "trail": "atr", "be_level": 22951.13, "pnl": 100.0, "reason": "trail"}
+        taken = liq.TV.spec(o, [trade])                      # taken: still the trailed stop, the box to +1R, no target
+        self.assertEqual(next(s for s in taken if s["shape"] == "trend_line")["point"]["price"], 22921.25)
+        box = next(s for s in taken if s["shape"] == "long_position")
+        self.assertEqual(box["overrides"]["profitLevel"], round((22951.13 - 22920.4) / 0.05))
+        self.assertFalse(any(s.get("text", "").startswith("LONG (CE) setup") for s in taken))
+        self.assertEqual(next(s for s in taken if s.get("text", "").startswith("LONG NIFTY"))["point"]["price"], 22951.13)
         o, _ = self.read_1019("15:30", dict(rules, sweep_exit="trail", sweep_trail_buffer=5))
         st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
         self.assertEqual((st["trail_buffer"], st["result"]["why"], st["result"]["exit"]), (5, "breakeven", 22920.4))
