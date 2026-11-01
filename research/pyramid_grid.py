@@ -56,28 +56,31 @@ def triggers(bars, k, st, oc, ctx):
     return {"bos": bos, "level": level, "reach": reach, "be": be_at}
 
 
-setups = []
-for n, d in enumerate(ds):
-    if n < 45:
-        continue
-    bars = hist[d]
-    prior = {x: hist[x] for x in ds[:n]}
-    o, _ = L.read({"day": d, "now": datetime.datetime.combine(d, datetime.time(15, 30)), "prior": prior,
-                   "today": bars, "dh": None, "offline": "grid", "live": False}, cfg)
-    ctx = None
-    for e in o["events"]:
-        st = e.get("setup") or {}
-        if e["kind"] != "sweep" or "result" not in st or "none" in st:
+def collect(cfg=cfg):
+    """The live sweep setups of every cached session (from the 46th on), with their trailing exit and add triggers."""
+    setups = []
+    for n, d in enumerate(ds):
+        if n < 45:
             continue
-        t = (datetime.datetime.fromisoformat(e["bar"]) + STEP).strftime("%H:%M")
-        if not cfg["no_entries_before"] <= t <= cfg["no_entries_after"]:
-            continue
-        ctx = ctx or S.context(prior, d, bars, S.atr_for(prior, d))
-        oc = T.outcome(bars, e["i"], st, buffer=float(cfg["sweep_trail_buffer"]), style=cfg["sweep_trail_style"],
-                       atr_mult=float(cfg["sweep_trail_atr"]))
-        setups.append({"day": d, "why": oc["why"], "risk": st["risk"], "exit": oc["exit"], "entry": st["entry"],
-                       "d": 1 if st["dir"] == "long" else -1, "closes": [b["c"] for b in bars],
-                       "tr": triggers(bars, e["i"], st, oc, ctx)})
+        bars = hist[d]
+        prior = {x: hist[x] for x in ds[:n]}
+        o, _ = L.read({"day": d, "now": datetime.datetime.combine(d, datetime.time(15, 30)), "prior": prior,
+                       "today": bars, "dh": None, "offline": "grid", "live": False}, cfg)
+        ctx = None
+        for e in o["events"]:
+            st = e.get("setup") or {}
+            if e["kind"] != "sweep" or "result" not in st or "none" in st:
+                continue
+            t = (datetime.datetime.fromisoformat(e["bar"]) + STEP).strftime("%H:%M")
+            if not cfg["no_entries_before"] <= t <= cfg["no_entries_after"]:
+                continue
+            ctx = ctx or S.context(prior, d, bars, S.atr_for(prior, d))
+            oc = T.outcome(bars, e["i"], st, buffer=float(cfg["sweep_trail_buffer"]), style=cfg["sweep_trail_style"],
+                           atr_mult=float(cfg["sweep_trail_atr"]))
+            setups.append({"day": d, "why": oc["why"], "risk": st["risk"], "exit": oc["exit"], "entry": st["entry"],
+                           "d": 1 if st["dir"] == "long" else -1, "closes": [b["c"] for b in bars],
+                           "tr": triggers(bars, e["i"], st, oc, ctx)})
+    return setups
 
 
 def rule_ladder(step):
@@ -140,34 +143,40 @@ def score(rows, rule, mx):
 
 PERIODS = {"later": lambda s: s["day"] > EARLY_END, "early": lambda s: s["day"] <= EARLY_END,
            "last 3 mo": lambda s: s["day"] >= LAST3, "2.5 yrs": lambda s: True}
-rows = {p: taken([s for s in setups if f(s)]) for p, f in PERIODS.items()}
-res = {name: {p: score(rows[p], rule, mx) for p in PERIODS} for name, rule, mx in RULES}
+def main():
+    setups = collect()
+    rows = {p: taken([s for s in setups if f(s)]) for p, f in PERIODS.items()}
+    res = {name: {p: score(rows[p], rule, mx) for p in PERIODS} for name, rule, mx in RULES}
 
-print("%d setups, %d trades after the daily limits, %s to %s" % (len(setups), len(rows["2.5 yrs"]), setups[0]["day"],
-                                                                 setups[-1]["day"]))
-base = res["no adds"]
-print("no adds: later %+.1fR, early %+.1fR, last 3 mo %+.1fR, 2.5 yrs %+.1fR (DD %.1fR)" % (
-    base["later"]["R"], base["early"]["R"], base["last 3 mo"]["R"], base["2.5 yrs"]["R"], base["2.5 yrs"]["dd"]))
-ranked = sorted((n for n in res if n != "no adds"), key=lambda n: -res[n]["later"]["R"])
-print("\n| # | rule | later R (pick on) | t | early R (check) | t | last 3 mo R | 2.5 yrs R | extra vs no adds | worst DD R | R / DD | avg lots |")
-print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-for i, n in enumerate(ranked, 1):
-    r = res[n]
-    print("| %d | %s | %+.1f | %.1f | %+.1f%s | %.1f | %+.1f | %+.1f | %+.1f | %.1f | %.1f | %.2f |" % (
-        i, n, r["later"]["R"], r["later"]["t"], r["early"]["R"], "" if r["early"]["extra"] > 0 else " (adds lose)",
-        r["early"]["t"], r["last 3 mo"]["R"], r["2.5 yrs"]["R"], r["2.5 yrs"]["extra"], r["2.5 yrs"]["dd"],
-        r["2.5 yrs"]["R"] / -r["2.5 yrs"]["dd"], r["2.5 yrs"]["lots"]))
+    print("%d setups, %d trades after the daily limits, %s to %s" % (len(setups), len(rows["2.5 yrs"]), setups[0]["day"],
+                                                                     setups[-1]["day"]))
+    base = res["no adds"]
+    print("no adds: later %+.1fR, early %+.1fR, last 3 mo %+.1fR, 2.5 yrs %+.1fR (DD %.1fR)" % (
+        base["later"]["R"], base["early"]["R"], base["last 3 mo"]["R"], base["2.5 yrs"]["R"], base["2.5 yrs"]["dd"]))
+    ranked = sorted((n for n in res if n != "no adds"), key=lambda n: -res[n]["later"]["R"])
+    print("\n| # | rule | later R (pick on) | t | early R (check) | t | last 3 mo R | 2.5 yrs R | extra vs no adds | worst DD R | R / DD | avg lots |")
+    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    for i, n in enumerate(ranked, 1):
+        r = res[n]
+        print("| %d | %s | %+.1f | %.1f | %+.1f%s | %.1f | %+.1f | %+.1f | %+.1f | %.1f | %.1f | %.2f |" % (
+            i, n, r["later"]["R"], r["later"]["t"], r["early"]["R"], "" if r["early"]["extra"] > 0 else " (adds lose)",
+            r["early"]["t"], r["last 3 mo"]["R"], r["2.5 yrs"]["R"], r["2.5 yrs"]["extra"], r["2.5 yrs"]["dd"],
+            r["2.5 yrs"]["R"] / -r["2.5 yrs"]["dd"], r["2.5 yrs"]["lots"]))
 
-ok = [n for n in ranked if res[n]["early"]["extra"] > 0]
-win = ok[0]
-print("\nWINNER by the fixed rule: %s" % win)
-print("best over 2.5 yrs: %s" % max(ranked, key=lambda n: res[n]["2.5 yrs"]["R"]))
-print("best on min(early extra, later extra): %s" % max(ranked, key=lambda n: min(res[n]["early"]["extra"], res[n]["later"]["extra"])))
-w = res[win]["later"]["daily"]
-print("\nwinner vs the next rules, later period, paired t on daily R difference:")
-for n in ok[1:6]:
-    o = res[n]["later"]["daily"]
-    diff = [w[k] - o[k] for k in w]
-    m = sum(diff) / len(diff)
-    sd = (sum((x - m) ** 2 for x in diff) / (len(diff) - 1)) ** 0.5
-    print("  vs %s: %+.1fR, t %.1f" % (n, sum(diff), m / (sd / len(diff) ** 0.5) if sd else 0.0))
+    ok = [n for n in ranked if res[n]["early"]["extra"] > 0]
+    win = ok[0]
+    print("\nWINNER by the fixed rule: %s" % win)
+    print("best over 2.5 yrs: %s" % max(ranked, key=lambda n: res[n]["2.5 yrs"]["R"]))
+    print("best on min(early extra, later extra): %s" % max(ranked, key=lambda n: min(res[n]["early"]["extra"], res[n]["later"]["extra"])))
+    w = res[win]["later"]["daily"]
+    print("\nwinner vs the next rules, later period, paired t on daily R difference:")
+    for n in ok[1:6]:
+        o = res[n]["later"]["daily"]
+        diff = [w[k] - o[k] for k in w]
+        m = sum(diff) / len(diff)
+        sd = (sum((x - m) ** 2 for x in diff) / (len(diff) - 1)) ** 0.5
+        print("  vs %s: %+.1fR, t %.1f" % (n, sum(diff), m / (sd / len(diff) ** 0.5) if sd else 0.0))
+
+
+if __name__ == "__main__":
+    main()
