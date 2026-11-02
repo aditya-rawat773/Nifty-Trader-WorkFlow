@@ -131,7 +131,7 @@ def event_out(e, bars, datr, follow=S.outcome):
         if e.get("against"):
             o["against"] = True                               # against the 15m trend: not drawn, not rung
         if e.get("weak"):
-            o["weak"] = True                                  # not a strong setup: not drawn, not rung
+            o["weak"] = True                                  # skipped (no setup): drawn as SKIPPED, not rung
     return o
 
 
@@ -263,8 +263,11 @@ def read(d, cfg):
         if e["kind"] != "sweep" or "none" in e["setup"]:
             continue
         if max_stop and e["setup"]["risk"] > max_stop:        # first: a stop over the limit is no setup
-            events[k] = dict(e, setup={"none": "stop %.0f pts away, over the %g-pt limit" % (e["setup"]["risk"], max_stop)},
-                             weak=True)
+            why = "stop %.0f pts away, over the %g-pt limit" % (e["setup"]["risk"], max_stop)
+            if strong_on:                                     # and say if the candle would have failed it too (label only)
+                ok, no = Q.check(e, prior, today, weak_ok)
+                why += "" if ok else "; " + no
+            events[k] = dict(e, setup={"none": why}, weak=True)
             continue
         ok, why = Q.check(e, prior, today, weak_ok) if strong_on else (True, None)
         if bias_on:                                           # with the 15m trend

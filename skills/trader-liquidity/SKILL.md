@@ -215,7 +215,7 @@ The live `liquidity.read` reproduces the test exactly (same 324 setups, 182 adds
 ## Stop limit (rule `sweep_max_stop`: 40 points by default, 0 = none)
 
 This is checked first. A sweep whose NIFTY stop (the extreme ± 0.05 ATR, widened to the floor) is more than 40 points from the entry is no setup.
-- It's hidden like the others; the text read says "stop 61 pts away, over the 40-pt limit".
+- It's skipped like the others: no alert, and `entry` refuses it. The chart shows it as a grey dashed SKIPPED box, and the text read gives every reason, e.g. "stop 57 pts away, over the 40-pt limit; no rejection candle (pin bar or engulfing)".
 - A WATCH box is dropped once the pierce has already gone too far for the stop to fit.
 - **Minimum stop:** max(**15 points**, **0.07 × daily ATR**), which is 23 points at an ATR of 330. The frozen rule's minimum was max(20, 0.10 ATR), 33 points; it pushed every small-wick sweep out to 33. Setups now exist with stops of about 23–40 points, and none if the ATR is over about 570.
 - **Tested, May 2024 – Oct 2026**, spot, the live rules:
@@ -240,7 +240,7 @@ A setup can confirm while an earlier one is still open, i.e. before its stop, ta
 2. on a tie, the one with the 15m trend;
 3. if still tied, the earlier one.
 
-The other is hidden, with the reason: "the 12:55 setup (pool 5) was still open", or "replaced by the stronger 13:00 setup (pool 6)". A paper trade you already took is never touched, and `entry` still refuses a second position.
+The other is skipped (a grey dashed SKIPPED box on the chart, no alert), with the reason: "the 12:55 setup (pool 5) was still open", or "replaced by the stronger 13:00 setup (pool 6)". A paper trade you already took is never touched, and `entry` still refuses a second position.
 
 ## Strong setups only (on by default: rule `sweep_strong`; `size.py rules sweep_strong=false` shows every setup)
 
@@ -253,7 +253,7 @@ The sweep notes ask for a level many traders can see and a visible rejection the
 
 **Kept:** the entry is unchanged, at the confirming candle's close. Labels and alerts name the reason, e.g. "[strong: medium pool, pin bar (10:15 candle)]".
 
-**Hidden:** anything else is hidden like counter-trend setups: no marker, box, label or alert, and `entry` refuses it. The text read says "not strong: …".
+**Skipped:** anything else gets no setup, position marker or alert, and `entry` refuses it. Since 2 Nov the chart still shows it as a grey dashed box, "SKIPPED LONG: not strong: …", so you can see what the rules passed on (counter-trend sweeps stay hidden). The text read says "not strong: …".
 
 **How often:** with the other default rules, about 2.5 setups a week with the 15m trend filter and about 4 with it off (May 2024 – Oct 2026). Not tested for P&L.
 

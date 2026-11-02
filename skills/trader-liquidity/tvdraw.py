@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draw /trader-liquidity's read on the TradingView "Claude " layout. Standard library only.
 
-    spec(o, trades)  -> the shapes for a read: pools, today's sweeps and held breaks, paper trades, the
+    spec(o, trades)  -> the shapes for a read: pools, today's sweeps (a skipped one grey and dashed, with every
+                        reason: stop over the limit, no rejection candle, another setup open) and held breaks, paper trades, the
                         live cues: WATCH (a pool pierced: the close that would confirm, and by when) and
                         SETUP (a sweep just confirmed: entry at that candle's close, stop, target), and
                         every earlier setup of the day, kept with its result (open, target, stopped, flat);
@@ -53,6 +54,14 @@ def _rng(lo, hi):
     return "{:,.0f}".format(lo) if hi - lo < 1 else "{:,.0f}-{:,.0f}".format(lo, hi)
 
 
+def short_why(text):
+    """A skipped sweep's reasons, short enough for a chart line."""
+    for a, b in ((" pts away, over the ", " pts > "), ("-pt limit", " limit"), ("not strong: ", ""),
+                 ("no rejection candle (pin bar or engulfing)", "no pin bar / engulfing")):
+        text = text.replace(a, b)
+    return text
+
+
 def pick(zones):
     """Up to 4 pools per side within 1 ATR: medium and strong, plus weak ones within 0.35 ATR."""
     return [z for z in zones if abs(z["dist_atr"]) <= 1.0 and (z["tier"] != "weak" or abs(z["dist_atr"]) <= 0.35)][:4]
@@ -82,16 +91,28 @@ def spec(o, trades=()):
                         "overrides": {"color": col, "linewidth": w, "linestyle": ls, "fillBackground": True,
                                       "backgroundColor": FILL[z["side"]] % alpha, "textColor": col, "fontSize": 11,
                                       "horzLabelsAlign": "left", "vertLabelsAlign": valign, "extendRight": True}})
+    skipped = {"BSL": 0, "SSL": 0}                            # labels stacked away from the pool, one line each
     for e in o["events"]:
-        if e["kind"] not in ("sweep", "accepted") or e.get("against") or e.get("weak"):
-            continue                                          # against the 15m trend, or not strong: hidden completely
+        if e["kind"] not in ("sweep", "accepted") or e.get("against"):
+            continue                                          # against the 15m trend: hidden completely
         z = e["zone"]
         lo, hi = z["lo"], z["hi"]
         if hi - lo < 1:
             lo, hi = lo - 1.5, hi + 1.5
         t0 = ts(day, e["pierced_at"]) - 1800
         t1 = ts(day, e["at"]) + 300
-        if e["kind"] == "sweep":
+        dash = 0
+        if e["kind"] == "sweep" and e.get("weak"):            # a sweep the rules skipped: why, and no trade drawn
+            up = e["side"] == "BSL"
+            skipped[e["side"]] += 1
+            gap = 0.06 * o["datr"]                            # two lines; text hangs below its point
+            y = hi + gap * skipped["BSL"] if up else lo - gap * (skipped["SSL"] - 1) - 0.01 * o["datr"]
+            out.append({"shape": "text", "point": {"time": t0, "price": round(y, 2)},
+                        "text": "SKIPPED %s %s (%s %s)\n%s" % ("SHORT" if up else "LONG", e["at"], e["side"],
+                                                              _rng(z["lo"], z["hi"]), short_why(e["setup"]["none"])),
+                        "overrides": {"color": GREY, "fontsize": 11}})
+            text, col, dash = "", GREY, 2
+        elif e["kind"] == "sweep":
             st = e["setup"]
             res = st["none"] if "none" in st else {"target": "target", "stop": "stopped", "time": "flat 15:15",
                                                    "open": "open", "breakeven": "breakeven",
@@ -103,7 +124,7 @@ def spec(o, trades=()):
             text = "%s taken %s, break held" % (e["side"], e["at"])
             col = GREY
         out.append({"shape": "rectangle", "point": {"time": t0, "price": hi}, "point2": {"time": t1, "price": lo},
-                    "text": text, "overrides": {"color": col, "linewidth": 1, "fillBackground": True,
+                    "text": text, "overrides": {"color": col, "linewidth": 1, "linestyle": dash, "fillBackground": True,
                                                 "backgroundColor": "rgba(149,152,161,0.25)", "textColor": col,
                                                 "fontSize": 10, "horzLabelsAlign": "left",
                                                 "vertLabelsAlign": "bottom" if e["side"] == "BSL" else "top"}})
