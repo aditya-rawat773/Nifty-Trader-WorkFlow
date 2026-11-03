@@ -1471,7 +1471,9 @@ def _tg(creds, method, fields, photo=None, timeout=10):
 
 
 def telegram_text(title, message):
-    mark = next((m for k, m in TG_MARK if title.startswith(k)), "🔔")
+    mark = next((m for k, m in TG_MARK if k in title), "🔔")         # also "BACKTEST 16 Oct 09:40 · BUY NOW ..."
+    if title.startswith("BACKTEST"):
+        mark = "🧪" + mark
     return "%s <b>%s</b>\n%s" % (mark, html.escape(title), html.escape(message))
 
 

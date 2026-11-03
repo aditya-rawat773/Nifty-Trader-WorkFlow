@@ -12,6 +12,7 @@ import datetime
 import importlib.util
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -1706,6 +1707,20 @@ class Stages(unittest.TestCase):
             sd.replay_day(CFG, d, datetime.time(9, 0), "test", draw=False)
         self.assertEqual(rang, [])
         self.assertTrue(any(l.startswith("STAGE BUY NOW") for l in logged), logged[:20])
+        rang = []                                                            # replay --notify: one by one, like live
+        with mock.patch.object(sd.L, "cached_history", return_value=days), \
+                mock.patch.object(sd, "token_state", return_value=(True, "ok")), \
+                mock.patch.object(sd, "tv_state", return_value=(False, "off")), \
+                mock.patch.object(sd, "take_replay"), mock.patch.object(sd, "take_replay_add"), \
+                mock.patch.object(sd, "log"), \
+                mock.patch.object(sd.N, "notify", side_effect=lambda t, m, c=None, photo=None: rang.append(t)), \
+                mock.patch.object(sd.N, "load_ledger", return_value={"positions": [], "trades": []}), \
+                mock.patch.object(sd.TV, "snapshot"):
+            sd.replay_day(CFG, d, datetime.time(9, 0), "test", draw=False, notify=True)
+        self.assertEqual(rang[0], "BACKTEST 19 Oct · started")
+        self.assertEqual(rang[-1], "BACKTEST 19 Oct · day done")
+        self.assertTrue(all(t.startswith("BACKTEST 19 Oct") for t in rang), rang)
+        self.assertTrue(any(re.match(r"^BACKTEST 19 Oct \d\d:\d\d · BUY NOW · long NIFTY$", t) for t in rang), rang)
 
 
 class Telegram(unittest.TestCase):
@@ -1725,6 +1740,7 @@ class Telegram(unittest.TestCase):
         self.assertEqual((m, f["chat_id"], f["parse_mode"]), ("sendMessage", 42, "HTML"))
         self.assertEqual(f["text"], "🔴 <b>SELL NOW · short NIFTY</b>\nBUY the PE &lt;now&gt; &amp; go")
         self.assertEqual((calls[1][0], calls[1][2]), ("sendPhoto", __file__))
+        self.assertTrue(N.telegram_text("BACKTEST 16 Oct 09:40 · BUY NOW · long NIFTY", "x").startswith("🧪🟢 <b>BACKTEST"))
         with mock.patch.object(N, "_tg", side_effect=N.NiftyError("Telegram sendMessage: HTTP 401 Unauthorized")):
             self.assertFalse(N.telegram("BUY NOW", "x", creds=self.C))      # logged, not raised
         err = urllib.error.HTTPError("https://api.telegram.org/bot123:SECRET/sendMessage", 401, "no", {}, None)

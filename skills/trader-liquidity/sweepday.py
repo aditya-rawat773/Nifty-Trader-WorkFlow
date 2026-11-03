@@ -105,8 +105,8 @@ def settle_paper(cfg):
     return out
 
 
-def end_of_day(cfg, o, day, replay=False, picture=True):
-    """The summary file, a picture of the session, one notification (a replay only logs)."""
+def end_of_day(cfg, o, day, replay=False, picture=True, notify=False):
+    """The summary file, a picture of the session, one notification (a replay only logs, unless notify)."""
     os.makedirs(N.path("sweepday"), exist_ok=True)
     sweeps = [e for e in o["events"] if e["kind"] == "sweep"]
     taken = [e for e in o["events"] if e["kind"] == "accepted"]
@@ -132,6 +132,8 @@ def end_of_day(cfg, o, day, replay=False, picture=True):
         len(sweeps), sum(1 for e in sweeps if "none" not in e["setup"]), len(taken), len(trades), N.money(pnl))
     if not replay:
         N.notify("NIFTY sweep day done", msg, cfg, photo=pic)      # Telegram gets the session picture too
+    elif notify:
+        N.notify("BACKTEST %s · day done" % day.strftime("%d %b"), msg, cfg, photo=pic)
     log("end of day: %s; summary %s" % (msg, path))
     return path
 
@@ -202,8 +204,10 @@ def take_replay_add(cfg, d, o, now, words):
     return chain("paper", "buy", "--yes", words)[0] == 0
 
 
-def replay_day(cfg, day, start, words, draw=True):
-    """One past session through the job's loop, bar by bar, with the trade chain on each tradeable sweep."""
+def replay_day(cfg, day, start, words, draw=True, notify=False):
+    """One past session through the job's loop, bar by bar, with the trade chain on each tradeable sweep.
+    notify (replay --notify, the dashboard's backtest): each stage alert is also sent as it happens, like live,
+    titled "BACKTEST <day> <bar time> · ..." so it is never taken for a live signal; else they are only logged."""
     hist = L.cached_history()
     if day not in hist:
         log("%s is not in the cached history" % day)
@@ -221,6 +225,10 @@ def replay_day(cfg, day, start, words, draw=True):
         if draw and tv_ok:
             log("drew the pre-open map: %s" % L.draw_quietly(o, cfg, True))
     seen, stg = set(), ST.Stages()
+    tag = "BACKTEST %s" % day.strftime("%d %b")
+    if notify:
+        N.notify("%s · started" % tag, "Replaying the %s session bar by bar. Every alert titled BACKTEST is a "
+                 "replay, not live; trades go on the replay ledger only." % day.strftime("%a %d %b %Y"), cfg)
     for b in hist[day]:
         now = b["t"] + STEP
         if now <= t0:
@@ -229,8 +237,11 @@ def replay_day(cfg, day, start, words, draw=True):
         o, _ = L.read(d, cfg)
         for title, msg, ring in L.new_events(o, seen):
             log("%s %s: %s" % ("RING" if ring else "    ", title, msg))
-        for title, msg in stg.step(o, ST.taken_bars(N.load_ledger(cfg, True))):
-            log("STAGE %s: %s" % (title, msg))                  # a replay logs its alerts, never sends them
+        # the replay broker stays silent, so with notify the setup's own exit alert speaks for a replay trade
+        for title, msg in stg.step(o, set() if notify else ST.taken_bars(N.load_ledger(cfg, True))):
+            log("STAGE %s: %s" % (title, msg))
+            if notify:
+                N.notify("%s %s · %s" % (tag, now.strftime("%H:%M"), title), msg, cfg)
         if N.load_ledger(cfg, True)["positions"]:
             chain("paper", "manage", "--now", N.stamp(now))
         if o["now"] and o["now"]["sweep_at"] == b["t"].strftime("%H:%M") and not N.load_ledger(cfg, True)["positions"]:
@@ -245,7 +256,7 @@ def replay_day(cfg, day, start, words, draw=True):
         log("the %s bar closed %s" % (b["t"].strftime("%H:%M"), N.num(o["close"])))
     if N.load_ledger(cfg, True)["positions"]:
         chain("paper", "manage", "--now", N.stamp(datetime.datetime.combine(day, N.CLOSE)))
-    end_of_day(cfg, o, day, replay=True, picture=draw)
+    end_of_day(cfg, o, day, replay=True, picture=draw, notify=notify)
 
 
 def replay(a):
@@ -259,7 +270,7 @@ def replay(a):
     hist = L.cached_history()
     days = [x for x in sorted(hist) if first <= x <= last]
     for n, day in enumerate(days):
-        replay_day(cfg, day, start if n == 0 else datetime.time(9, 0), a.yes, draw=not a.no_draw)
+        replay_day(cfg, day, start if n == 0 else datetime.time(9, 0), a.yes, draw=not a.no_draw, notify=a.notify)
     led = N.load_ledger(cfg, True)
     tr = [t for t in led["trades"] if first.isoformat() <= t["entry_time"][:10] <= last.isoformat()]
     log("==== replay done: %d paper trades, P&L %s, replay cash %s ====" % (
@@ -439,6 +450,8 @@ def main(argv=None):
     ap.add_argument("--end", help="replay: last session, YYYY-MM-DD")
     ap.add_argument("--yes", default="replay test", help="replay: the user's words, recorded on each paper fill")
     ap.add_argument("--no-draw", action="store_true", help="replay: do not draw on TradingView (no picture either)")
+    ap.add_argument("--notify", action="store_true",
+                    help="replay: send each alert as it happens, like live, titled BACKTEST <day> (Mac + Telegram)")
     ap.add_argument("--fresh", action="store_true", help="replay: start a new replay ledger (the old one is kept aside)")
     ap.add_argument("--every", type=int, default=60, help="run: seconds between checks")
     ap.add_argument("--until", default="15:30", help="run: stop watching at this IST time")
