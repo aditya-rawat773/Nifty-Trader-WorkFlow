@@ -624,9 +624,8 @@ def new_events(o, seen):
                         False))
         elif e["kind"] == "sweep":
             st = e["setup"]
-            plan = ("no setup: " + st["none"]) if "none" in st else "%s / %s%s: entry %s, stop %s, %s" % (
-                st["dir"], st["option"], " [%s]" % st["strength"] if st.get("strength") else "",
-                N.num(st["entry"]), N.num(st["stop"]),
+            plan = ("no setup: " + st["none"]) if "none" in st else "%s%s. Stop NIFTY %s, %s" % (
+                N.sweep_entry_level(st), " [%s]" % st["strength"] if st.get("strength") else "", N.num(st["stop"]),
                 "breakeven at %s, then trail" % N.num(st["be_level"]) if st.get("exit_model") == "trail" else
                 "target %s" % N.num(st["target"]))
             out.append(("NIFTY %s SWEEP confirmed" % what, "%s %s (%s) swept and closed back. %s" % (e["at"], rng, lab, plan),

@@ -32,7 +32,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 | --- | --- | --- |
 | 09:00 | 0. preflight: Dhan token, TradingView on the Claude layout | background job |
 | 09:00 | 1. pre-open liquidity map drawn on TradingView | background job |
-| 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, alert each trade stage (PLANNING, BUY / SELL NOW, PLAN CANCELLED, ADD NOW, SL to breakeven, BOOK PROFIT / CLOSE TRADE). On the chart: an amber **WATCH** box while a pool is pierced (the close that would confirm, and by when), then a **SETUP** box when it confirms (enter at that candle's close; stop and 2R target drawn). Each setup's box stays on the chart, ending at the candle that hits its stop or target (until then at the latest candle). After 3 candles its label shows the result instead (open, target, stopped, flat) | background job |
+| 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, alert each trade stage (PLANNING, BUY CE ABOVE / BUY PE BELOW, PLAN CANCELLED, ADD NOW, SL to breakeven, BOOK PROFIT / CLOSE TRADE). On the chart: an amber **WATCH** box while a pool is pierced (the close that would confirm, and by when), then a **Buy CE above** or **Buy PE below** line at the confirming close. The label gives the stop and exit plan. After 3 candles the label also shows the setup status (open, target, stopped, flat) | background job |
 | on a ring | 3. take the setup: entry → exit → budget → risk → ticket | Claude, this workflow |
 | on the user's yes | 4. paper fill, then manage to stop / target / 15:15 | Claude starts it; the job also settles exits each bar |
 | on an ADD ring | 4b. add 1 lot to the open trade: add → exit → budget (1 lot) → risk → ticket → the user's yes. On the chart: a blue **▲ ADD** label at each add close and a blue dashed **NEXT ADD** line at the level the next close must cross | Claude, this workflow |
@@ -48,7 +48,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
   |---|---|
   | PLANNING LONG / SHORT ENTRY | a pool is pierced and its sweep could still give a setup (a WATCH box): the close that would confirm, by when, the option and the rough stop |
   | PLAN CANCELLED | that pierce ended without a setup: the break held, the sweep gave none (with the reason), or it went too far for the stop |
-  | BUY NOW · long NIFTY / SELL NOW · short NIFTY | a sweep confirmed with a setup. SELL NOW means short NIFTY by **buying the PE**; an option is never written |
+  | BUY CE ABOVE / BUY PE BELOW | a sweep confirmed. Use the marked NIFTY spot level for a conditional entry |
   | ADD NOW · +1 lot | a level-cross add to the open setup |
   | MOVE SL TO BREAKEVEN | the setup reached +1R |
   | PLAN CHANGED | an announced setup was replaced by a stronger one |

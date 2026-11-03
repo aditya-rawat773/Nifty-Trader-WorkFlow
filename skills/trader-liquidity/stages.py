@@ -6,8 +6,7 @@ From each read it says, once each:
   PLANNING LONG / SHORT ENTRY  a pool was pierced and its sweep could still give a setup (it is in o['pending'])
   PLAN CANCELLED               that pierce ended without a setup: the break held, the sweep gave none (stop over the
                                limit, no rejection candle, another setup open), or it went too far for the stop
-  BUY NOW / SELL NOW           a sweep confirmed with a setup. BUY NOW: long, buy the CE. SELL NOW: short NIFTY,
-                               buy the PE (an option is never written)
+  BUY CE ABOVE / BUY PE BELOW  a sweep confirmed with a NIFTY spot level for a conditional entry
   PLAN CHANGED                 an announced setup was replaced by a stronger one
   ADD NOW                      +1 lot to the open setup
   MOVE SL TO BREAKEVEN         the setup reached +1R: its stop is now the entry
@@ -104,7 +103,7 @@ class Stages:
             e = next((e for e in sweeps if e["side"] == x["side"] and e["pierced_at"] == x["since"]
                       and abs(e["edge"] - x["level"]) <= tol), None)
             if e is not None and e["kind"] == "sweep" and "none" not in e["setup"]:
-                continue                                      # it became a setup: BUY / SELL NOW below
+                continue                                      # the confirmed entry plan is announced below
             why = ("the break held (no close back inside): the liquidity was taken, no sweep" if e is not None
                    and e["kind"] == "accepted" else "the sweep gave no setup: %s" % e["setup"]["none"] if e is not None
                    else "the pierce went too far: the stop would be over the limit")
@@ -158,20 +157,21 @@ class Stages:
     @staticmethod
     def _now(e, o):
         st = e["setup"]
-        long_ = st["dir"] == "long"
         c = (o.get("now") or {}).get("contract") if (o.get("now") or {}).get("bar") == e["bar"] else None
-        what = ("BUY the %s" % c["name"] + (" @ %s" % N.num(c["ask"]) if c.get("ask") else "")) \
-            if c and not c.get("error") and c.get("name") else "BUY the %s" % st["option"]
-        title = "BUY NOW · long NIFTY" if long_ else "SELL NOW · short NIFTY"
+        contract = ""
+        if c and not c.get("error") and c.get("name"):
+            ask = " (quoted ask %s)" % N.num(c["ask"]) if c.get("ask") else ""
+            contract = " Option %s%s." % (c["name"], ask)
+        title = "BUY CE ABOVE" if st["option"] == "CE" else "BUY PE BELOW"
         plan = "breakeven at %s, then trail" % N.num(st["be_level"]) if st.get("exit_model") == "trail" else \
             "target %s" % N.num(st["target"])
-        return (title, "%s. NIFTY entry %s, stop %s (%s pts), %s. Take it on the dashboard or /trader-sweep-day." % (
-            what, N.num(st["entry"]), N.num(st["stop"]), n0(st["risk"]), plan))
+        return (title, "%s. Stop NIFTY %s (%s pts), %s.%s" % (
+            N.sweep_entry_level(st), N.num(st["stop"]), n0(st["risk"]), plan, contract))
 
     @staticmethod
     def _exit(e):
         st, r = e["setup"], e["setup"]["result"]
-        tail = "The %s %s: out at NIFTY %s on the %s bar, %+.1fR." % (e["at"], st["dir"], N.num(r["exit"]), r["at"], r["R"])
+        tail = "The %s %s setup ended at NIFTY %s on the %s bar." % (e["at"], st["dir"], N.num(r["exit"]), r["at"])
         if r["why"] == "stop":
             return ("CLOSE TRADE · SL hit", tail)
         if r["why"] == "breakeven":

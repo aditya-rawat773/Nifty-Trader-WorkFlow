@@ -52,7 +52,7 @@ The whole day (background job, alerts, taking a setup through exit, budget, risk
   - **Live cues**, redrawn every bar:
     - **WATCH** (amber dashed box): a pool has been pierced and the sweep is not confirmed yet. Its label gives the exact trigger, e.g. "SHORT (PE) if a 5m candle closes below 23,150 by 09:45". It disappears when the sweep confirms or the break holds.
     - **ADD** (blue, rule `sweep_pyramid`): a "▲ ADD +1 lot (1 of 2) at 23,027: closed above PDC 22,997, round 23,000" label at each candle close that was an add, on taken and not-taken setups alike. While the trade is open and has room for another add, a blue dashed **NEXT ADD** line sits at the level the next close must cross, labelled e.g. "NEXT ADD: +1 lot on a 5m close above 23,056 (PDH 23,056), add 2 of 2, by 15:00".
-    - **SETUP** (amber label + long/short box): a sweep just confirmed. The entry is the confirming candle's close; the box shows the stop and the 2R target. The amber label stays for up to 3 candles while neither is hit (that is how long `entry` will still take it), and says so when the time is outside the user's entry window. After that the box stays on the chart with a result label. The box runs from the entry to the candle that hits the stop or target (to the latest candle while neither has, growing each bar; to 15:15 if neither did). The label reads "not taken ... -> open", "target hit in the 12:15 candle", "stop hit in the 09:25 candle" or "flat 15:15" (green, red or grey). Every setup of the day is drawn, including two on the same candle. A filled paper trade replaces its setup with the trade's own box.
+    - **Confirmed entry level** (amber line): the confirming candle's close is the NIFTY threshold. The label says **Buy CE above** or **Buy PE below** and gives the stop and exit plan. After the setup ages out, its line shows the result (open, target, stopped, flat). A filled paper trade replaces the level with its trade box.
 - `add` is live only. It refuses without a live add (one fired within the last 3 candles of a setup still open), without an open paper position for that setup, or when that add or the most adds are already in. It writes `entry.json` for 1 lot of the position's own contract at the live ask, with the trade's NIFTY stop now as its stop and `add_to` the position, and prints the same chain with `size.py --lots 1`.
 - `entry` is live only. It refuses without a live setup, or while a paper position is open. It writes `entry.json` (setup `sweep`, the contract at the live ask) and prints the exact `/trader-exit`, `/trader-budget`, `/trader-risk` and ticket commands.
 - **Sharing the chart:** send it with SendUserFile (render).
@@ -173,7 +173,7 @@ The stop starts beyond the sweep, as above. Then:
 The ATR trail also had the smallest drawdown (−25R). It is still about zero (t 0.1), not a proven edge.
 
 **On the chart:**
-- The position box's green zone is the +1R breakeven trigger.
+- On filled paper trades, the position box's green zone is the +1R breakeven trigger.
 - An amber dashed line shows where the stop has trailed to, or where it went out.
 - The label reads e.g. "breakeven at 22,963 (+1R), then trail 1.5 ATR(5m) behind the best price -> trailing stop hit in the 12:10 candle (+4.3R)".
 

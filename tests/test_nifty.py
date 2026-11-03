@@ -1114,7 +1114,7 @@ class Liquidity(unittest.TestCase):
         self.assertFalse(any(s.get("text", "").startswith("WATCH: SHORT") for s in liq.TV.spec(early)))
         self.assertEqual(early["pending"], [])
         off, _ = self.read_1019("09:27")
-        self.assertIn("SETUP SHORT", " ".join(s.get("text", "") for s in liq.TV.spec(off)))   # off: the frozen rule
+        self.assertIn("Buy PE below", " ".join(s.get("text", "") for s in liq.TV.spec(off)))   # off: the frozen rule
 
     def test_strong_needs_a_seen_pool_and_a_rejection_candle(self):
         prior = {self.D0: ohlc(LIQ_PREV, day=self.D0)}
@@ -1147,7 +1147,7 @@ class Liquidity(unittest.TestCase):
         texts = [s.get("text", "") for s in liq.TV.spec(o)]
         self.assertFalse(any(t.startswith(("BSL swept 09:20", "SHORT", "SSL swept 13:40", "SKIPPED")) for t in texts),
                          texts)                                                         # skipped sweeps: not drawn
-        self.assertTrue(any(t.startswith("LONG (CE) setup [medium pool, pin bar (09:15 candle)], not taken")
+        self.assertTrue(any(t.startswith("Buy CE above") and "medium pool, pin bar (09:15 candle)" in t
                             for t in texts), texts)
         rang = [t for t, _, ring in liq.new_events(o, set()) if ring]
         self.assertEqual(rang.count("NIFTY buy-side SWEEP confirmed"), 0)
@@ -1169,7 +1169,7 @@ class Liquidity(unittest.TestCase):
                          "against the 15m downtrend (BOS, Mon 11:30 candle): the swept pool is weak")
         texts = [s.get("text", "") for s in liq.TV.spec(o)]
         self.assertIn("15m downtrend (BOS, Mon 11:30 candle): longs are against it", texts)
-        self.assertTrue(any(t.startswith("LONG (CE) setup [strong pool, pin bar (12:55 candle), against") for t in texts))
+        self.assertTrue(any(t.startswith("Buy CE above") and "strong pool, pin bar (12:55 candle), against" in t for t in texts))
         early, _ = self.read_1019("09:21", both)                  # PDH + prior week high pierced against the uptrend
         self.assertTrue(any(s.get("text", "").startswith("WATCH: SHORT (PE)") for s in liq.TV.spec(early)))
 
@@ -1202,7 +1202,7 @@ class Liquidity(unittest.TestCase):
         by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
         self.assertEqual(by[("13:00", "SSL")]["setup"], {"none": "stop 48 pts away, over the 40-pt limit"})
         self.assertTrue(by[("13:00", "SSL")]["weak"])
-        self.assertEqual(sum(1 for s in liq.TV.spec(o) if s["shape"] in ("long_position", "short_position")), 1)
+        self.assertEqual(sum(1 for s in liq.TV.spec(o) if s.get("text", "").startswith(("Buy CE above", "Buy PE below"))), 1)
         both, _ = self.read_1019("15:30", dict(CFG, sweep_strong=True, sweep_max_stop=10))   # over the cap AND no candle
         pdh = next(e for e in both["events"] if e["kind"] == "sweep" and (e["at"], e["side"]) == ("09:20", "BSL"))
         self.assertRegex(pdh["setup"]["none"],
@@ -1220,7 +1220,7 @@ class Liquidity(unittest.TestCase):
         by = {(e["at"], e["side"]): e for e in o["events"] if e["kind"] == "sweep"}
         self.assertEqual(by[("13:00", "SSL")]["setup"], {"none": "the 12:55 setup (pool 5) was still open"})
         self.assertIn("strength", by[("12:55", "SSL")]["setup"])
-        self.assertEqual(sum(1 for s in liq.TV.spec(o) if s["shape"] == "long_position"), 2)   # 09:15 and 12:55
+        self.assertEqual(sum(1 for s in liq.TV.spec(o) if s.get("text", "").startswith("Buy CE above")), 2)   # 09:15 and 12:55
         real = liq.S.scan
 
         def bump(ctx, bars):
@@ -1266,7 +1266,7 @@ class Liquidity(unittest.TestCase):
                                             sweep_overlap="stronger", sweep_exit="trail", sweep_trail_style="atr"))
         st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
         self.assertEqual((st["trail_style"], st["trail_text"]), ("atr", "trail 1.5 ATR(5m) behind the best price"))
-        self.assertTrue(any("then trail 1.5 ATR(5m) behind the best price ->" in x.get("text", "") for x in liq.TV.spec(o)))
+        self.assertTrue(any("then trail 1.5 ATR(5m) behind the best price |" in x.get("text", "") for x in liq.TV.spec(o)))
 
     def test_trailing_setups_on_the_chart(self):
         """19 Oct, 12:55 long: +1R reached, the stop trailed, out at 22,921 (vs a -1R stop with the 2R target)."""
@@ -1278,10 +1278,11 @@ class Liquidity(unittest.TestCase):
         sp = liq.TV.spec(o)
         line = next(s for s in sp if s["shape"] == "trend_line")
         self.assertEqual(line["point"]["price"], 22921.25)
-        pos = next(s for s in sp if s["shape"] == "long_position")
-        self.assertEqual(pos["overrides"]["profitLevel"], round((22951.13 - 22920.4) / 0.05))    # the +1R zone
-        self.assertTrue(any("breakeven at 22,951 (+1R), then trail 0 pts behind the previous candle -> trailing stop hit "
-                            "in the 13:10 candle (+0.0R)" in s.get("text", "") for s in sp))
+        level = next(s for s in sp if s.get("text", "").startswith("Buy CE above"))
+        self.assertEqual(level["point"]["price"], 22920.4)
+        self.assertIn("breakeven at 22,951 (+1R)", level["text"])
+        self.assertIn("trailing stop hit in the 13:10 candle", level["text"])
+        self.assertNotIn("+0.0R", level["text"])
         trade = {"side": "CE", "name": "NIFTY 20 OCT 22900 CE", "lots": 1, "entry_time": "2026-10-19 13:00:00",
                  "spot_entry": 22920.4, "spot_stop": st["stop"], "spot_target": st["target"], "setup": "sweep",
                  "trail": "atr", "be_level": 22951.13, "pnl": 100.0, "reason": "trail"}
@@ -1289,7 +1290,7 @@ class Liquidity(unittest.TestCase):
         self.assertEqual(next(s for s in taken if s["shape"] == "trend_line")["point"]["price"], 22921.25)
         box = next(s for s in taken if s["shape"] == "long_position")
         self.assertEqual(box["overrides"]["profitLevel"], round((22951.13 - 22920.4) / 0.05))
-        self.assertFalse(any(s.get("text", "").startswith("LONG (CE) setup") for s in taken))
+        self.assertFalse(any(s.get("text", "").startswith("Buy CE above") for s in taken))
         self.assertEqual(next(s for s in taken if s.get("text", "").startswith("LONG NIFTY"))["point"]["price"], 22951.13)
         o, _ = self.read_1019("15:30", dict(rules, sweep_exit="trail", sweep_trail_buffer=5))
         st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"])
@@ -1384,43 +1385,39 @@ class Liquidity(unittest.TestCase):
         self.assertTrue(any(s.get("text", "").endswith("by 14:30") for s in liq.TV.spec(capped)))
         o, _ = self.read_1019("09:27")
         sp = liq.TV.spec(o)
-        setup = [s for s in sp if s["shape"] == "short_position"]
+        setup = [s for s in sp if s.get("text", "").startswith("Buy PE below")]
         self.assertEqual(len(setup), 1)
         self.assertEqual(setup[0]["point"]["price"], 23106.55)
-        self.assertEqual(setup[0]["overrides"]["stopLevel"], round((23190.61 - 23106.55) / 0.05))
-        label = next(s["text"] for s in sp if s.get("text", "").startswith("SETUP SHORT"))
-        self.assertIn("enter at the 09:20 candle's close 23,107 (09:25:00), stop 23,191, target 22,938", label)
+        self.assertEqual(setup[0]["shape"], "trend_line")
+        label = setup[0]["text"]
+        self.assertIn("Buy PE below NIFTY 23,106.55 | stop 23,190.61 | target 22,938", label)
         self.assertIn("outside your 09:30-14:30 window", label)
         trade = {"side": "PE", "name": "NIFTY 20 OCT 23100 PE", "lots": 1, "entry_time": "2026-10-19 09:26:00",
                  "spot_entry": 23106.55, "spot_stop": 23190.61, "spot_target": 22938.42, "setup": "sweep"}
         with_trade = liq.TV.spec(o, [trade])
-        self.assertFalse(any(s.get("text", "").startswith("SETUP") for s in with_trade))   # the filled trade replaces it
+        self.assertFalse(any(s.get("text", "").startswith("Buy PE below") for s in with_trade))   # the filled trade replaces it
         self.assertEqual(sum(1 for s in with_trade if s["shape"] == "short_position"), 1)
 
-    def test_setups_stay_all_day_with_results(self):
-        """19 Oct at the close: every setup of the day is still drawn, each with what it did."""
+    def test_entry_levels_stay_all_day_with_results(self):
         o, _ = self.read_1019("15:30")
         sp = liq.TV.spec(o)
-        pos = [s for s in sp if s["shape"] in ("long_position", "short_position")]
+        levels = [s for s in sp if s.get("text", "").startswith(("Buy CE above", "Buy PE below"))]
         setups = [e for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"]]
         self.assertGreaterEqual(len(setups), 2)
-        self.assertEqual(len(pos), len(setups))
-        texts = [s.get("text", "") for s in sp]
-        self.assertFalse(any(t.startswith("SETUP") for t in texts))          # none is enterable at the close
-        short = next(s for s in pos if s["shape"] == "short_position")
+        self.assertEqual(len(levels), len(setups))
+        short = next(s for s in levels if s["text"].startswith("Buy PE below"))
         self.assertEqual(short["point"]["price"], 23106.55)
-        self.assertEqual(short["point2"]["time"], liq.TV.ts("2026-10-19", "12:20"))   # to the 12:15 candle's close
-        self.assertIn("SHORT (PE) setup, not taken: 09:20 sweep, entry 23,107 at 09:25, stop 23,191, target 22,938 "
-                      "-> target hit in the 12:15 candle (outside your 09:30-14:30 window)", texts)
-        first = next(t for t in texts if t.startswith("LONG (CE) setup, not taken: 09:15 sweep"))
-        self.assertIn("-> stop hit in the 09:25 candle", first)
+        self.assertEqual(short["point2"]["time"], liq.TV.ts("2026-10-19", "12:20"))
+        self.assertIn("target hit in the 12:15 candle", short["text"])
+        first = next(s for s in levels if s["text"].startswith("Buy CE above"))
+        self.assertIn("stop hit in the 09:25 candle", first["text"])
         trade = {"side": "PE", "name": "NIFTY 20 OCT 23100 PE", "lots": 1, "entry_time": "2026-10-19 09:26:00",
                  "spot_entry": 23106.55, "spot_stop": 23190.61, "spot_target": 22938.42, "setup": "sweep"}
         with_trade = liq.TV.spec(o, [trade])
-        self.assertFalse(any(s.get("text", "").startswith("SHORT (PE) setup") for s in with_trade))   # the trade's box instead
-        self.assertEqual(sum(1 for s in with_trade if s["shape"] in ("long_position", "short_position")), len(pos))
-        o, _ = self.read_1019("09:45")                       # neither hit yet: the box ends at the latest candle's close
-        short = next(s for s in liq.TV.spec(o) if s["shape"] == "short_position")
+        self.assertFalse(any(s.get("text", "").startswith("Buy PE below NIFTY 23,106.55") for s in with_trade))
+        self.assertEqual(sum(1 for s in with_trade if s["shape"] == "short_position"), 1)
+        o, _ = self.read_1019("09:45")
+        short = next(s for s in liq.TV.spec(o) if s.get("text", "").startswith("Buy PE below"))
         self.assertEqual(short["point2"]["time"], liq.TV.ts("2026-10-19", "09:45"))
 
     def test_sync_redraws_only_its_own_shapes(self):
@@ -1624,27 +1621,30 @@ class Stages(unittest.TestCase):
         self.assertIn("went too far", out[0][1])
         self.assertEqual(self.titles(s, read_o(events=[held, no])), [])
 
-    def test_a_setup_from_buy_now_to_book_profit(self):
+    def test_a_setup_from_ce_level_to_book_profit(self):
         s = stg.Stages()
         s.step(read_o(pending=[pend("SSL", "09:30", 23000)]), set())
         e = ev_sweep("09:35", "SSL", st_open(), "09:30")
-        self.assertEqual(self.titles(s, read_o(events=[e])), ["BUY NOW · long NIFTY"])   # no cancel: it became a setup
+        out = s.step(read_o(events=[e]))
+        self.assertEqual(out[0][0], "BUY CE ABOVE")
+        self.assertTrue(out[0][1].startswith("Buy CE above NIFTY 23,000.00."))
         add = {"n": 1, "max": 2, "at": "09:55", "price": 23040.0, "levels": ["PDC 23,035"]}
         e = ev_sweep("09:35", "SSL", st_open(armed=True, adds=[add]), "09:30")
         self.assertEqual(self.titles(s, read_o(events=[e])), ["MOVE SL TO BREAKEVEN", "ADD NOW · +1 lot CE"])
         e = ev_sweep("09:35", "SSL", st_open(why="trail", R=3.5, armed=True, adds=[add]), "09:30")
         out = s.step(read_o(events=[e]), set())
         self.assertEqual([t for t, _ in out], ["BOOK PROFIT · trailing stop"])
-        self.assertIn("+3.5R", out[0][1])
+        self.assertNotIn("+3.5R", out[0][1])
         self.assertEqual(self.titles(s, read_o(events=[e])), [])
 
-    def test_sell_now_says_buy_the_pe_and_stops_say_sl_hit(self):
+    def test_pe_level_and_stop_alert(self):
         s = stg.Stages()
         e = ev_sweep("10:25", "BSL", st_open("short"))
         now = {"bar": e["bar"], "side": "BSL", "contract": {"name": "NIFTY 09 NOV 23700 PE", "ask": 120.5}}
         out = s.step(read_o(events=[e], now=now), set())
-        self.assertEqual(out[0][0], "SELL NOW · short NIFTY")
-        self.assertTrue(out[0][1].startswith("BUY the NIFTY 09 NOV 23700 PE @ 120.50."), out[0][1])
+        self.assertEqual(out[0][0], "BUY PE BELOW")
+        self.assertTrue(out[0][1].startswith("Buy PE below NIFTY 23,000.00."), out[0][1])
+        self.assertIn("Option NIFTY 09 NOV 23700 PE (quoted ask 120.50).", out[0][1])
         e = ev_sweep("10:25", "BSL", st_open("short", why="stop", R=-1.0))
         self.assertEqual(self.titles(s, read_o(events=[e])), ["CLOSE TRADE · SL hit"])
 
@@ -1665,7 +1665,7 @@ class Stages(unittest.TestCase):
         s.step(read_o(events=[ev_sweep("10:00", "BSL", st_open("short"))]), set())
         out = s.step(read_o(events=[ev_sweep("10:00", "BSL", {"none": "replaced by the stronger 10:10 setup (pool 3)"}),
                                     ev_sweep("10:10", "BSL", st_open("short"))]), set())
-        self.assertEqual([t for t, _ in out], ["PLAN CHANGED", "SELL NOW · short NIFTY"])
+        self.assertEqual([t for t, _ in out], ["PLAN CHANGED", "BUY PE BELOW"])
         self.assertIn("replaced by the stronger 10:10 setup", out[0][1])
 
     def test_a_late_start_alerts_only_what_is_still_live(self):
@@ -1676,7 +1676,7 @@ class Stages(unittest.TestCase):
                    now={"bar": live["bar"], "side": "SSL"})
         s = stg.Stages()
         s.seed(o)
-        self.assertEqual(self.titles(s, o), ["PLANNING SHORT ENTRY", "BUY NOW · long NIFTY"])
+        self.assertEqual(self.titles(s, o), ["PLANNING SHORT ENTRY", "BUY CE ABOVE"])
         armed = ev_sweep("10:20", "BSL", st_open("short", why="trail", R=1.8, armed=True))
         self.assertEqual(self.titles(s, read_o(events=[done, armed, live])), ["PLAN CANCELLED", "BOOK PROFIT · trailing stop"])
 
@@ -1692,9 +1692,9 @@ class Stages(unittest.TestCase):
                           "live": False}, CFG)[0]
             got += [t for t, _ in s.step(o, set())]
         self.assertEqual(len(got), len(set((t, i) for i, t in enumerate(got))))
-        self.assertIn("BUY NOW · long NIFTY", got)                            # the 09:15 long (see the bias test)
+        self.assertIn("BUY CE ABOVE", got)                            # the 09:15 long (see the bias test)
         self.assertEqual(sum(t.startswith(("BOOK PROFIT", "CLOSE TRADE")) for t in got),
-                         sum(t.startswith(("BUY NOW", "SELL NOW")) for t in got) - sum(t == "PLAN CHANGED" for t in got))
+                         sum(t.startswith(("BUY CE ABOVE", "BUY PE BELOW")) for t in got) - sum(t == "PLAN CHANGED" for t in got))
         sd = load("trader-liquidity", "sweepday")
         rang, logged = [], []
         with mock.patch.object(sd.L, "cached_history", return_value=days), \
@@ -1705,7 +1705,7 @@ class Stages(unittest.TestCase):
                 mock.patch.object(sd.N, "notify", side_effect=lambda *a, **k: rang.append(a)):
             sd.replay_day(CFG, d, datetime.time(9, 0), "test", draw=False)
         self.assertEqual(rang, [])
-        self.assertTrue(any(l.startswith("STAGE BUY NOW") for l in logged), logged[:20])
+        self.assertTrue(any(l.startswith("STAGE BUY CE ABOVE") for l in logged), logged[:20])
 
 
 class Telegram(unittest.TestCase):

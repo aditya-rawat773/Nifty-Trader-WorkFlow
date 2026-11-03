@@ -313,6 +313,12 @@ def num(x, nd=2):
     return ("{:,.%df}" % nd).format(x)
 
 
+def sweep_entry_level(setup):
+    option = setup["option"]
+    direction = "above" if option == "CE" else "below"
+    return "Buy %s %s NIFTY %s" % (option, direction, num(setup["entry"]))
+
+
 # ------------------------------------------------------------------ credentials
 
 def _jwt_claims(token):
@@ -1408,7 +1414,7 @@ def notify(title, message, cfg=None, photo=None):
 
 # ------------------------------------------------------------------ Telegram (your own bot, one chat)
 
-TG_MARK = (("BUY NOW", "🟢"), ("SELL NOW", "🔴"), ("PLANNING", "🟡"), ("PLAN CANCELLED", "⚪️"), ("PLAN CHANGED", "🔄"),
+TG_MARK = (("BUY CE ABOVE", "🟢"), ("BUY PE BELOW", "🔴"), ("BUY NOW", "🟢"), ("SELL NOW", "🔴"), ("PLANNING", "🟡"), ("PLAN CANCELLED", "⚪️"), ("PLAN CHANGED", "🔄"),
            ("ADD NOW", "➕"), ("MOVE SL", "🛡"), ("BOOK PROFIT", "💰"), ("CLOSE TRADE", "🛑"))
 
 

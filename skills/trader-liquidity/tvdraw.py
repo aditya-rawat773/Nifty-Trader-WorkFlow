@@ -3,7 +3,7 @@
 
     spec(o, trades)  -> the shapes for a read: pools, today's sweeps and held breaks, paper trades, the
                         live cues: WATCH (a pool pierced: the close that would confirm, and by when) and
-                        SETUP (a sweep just confirmed: entry at that candle's close, stop, target), and
+                        SETUP (a confirmed sweep with its conditional entry level, stop and target), and
                         every earlier setup of the day, kept with its result (open, target, stopped, flat);
                         with the 15m trend filter on, a label with the trend and nothing against it
     sync(o, trades)  -> draw them, replacing only the shapes this tool drew before
@@ -154,40 +154,28 @@ def spec(o, trades=()):
                for t in trades if t.get("entry_time")):
             continue                                          # taken: the paper trade is drawn instead
         live = bool(n) and n["bar"] == e["bar"] and n["side"] == e["side"]
-        out.append({"shape": "short_position" if short else "long_position",
-                    "point": {"time": e_t, "price": st["entry"]},
-                    "point2": {"time": max(x_t, e_t + 600), "price": st["entry"]},
-                    "overrides": {"profitLevel": round(abs((st["be_level"] if trail else st["target"]) - st["entry"]) / TICK),
-                                  "stopLevel": round(abs(st["entry"] - st["stop"]) / TICK), "showPriceLabels": False}})
         at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
         outside = bool(w) and not w[0] <= at <= w[1]
         strong = " [%s]" % st["strength"] if st.get("strength") else ""
         exit_ = ("breakeven at %s (+1R), then %s" % ("{:,.0f}".format(st["be_level"]), st["trail_text"]) if trail else
                  "target %s" % "{:,.0f}".format(st["target"]))
-        if live:                                              # a confirmed setup: where to enter, right now
-            text = "SETUP %s %s%s: enter at the %s candle's close %s (%s:00), stop %s, %s" % (
-                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", strong, e["at"], "{:,.0f}".format(st["entry"]),
-                at, "{:,.0f}".format(st["stop"]), exit_)
-            if outside:
-                text += " (outside your %s-%s window: risk blocks it)" % (w[0], w[1])
+        text = "%s%s | stop %s | %s" % (
+            N.sweep_entry_level(st), strong, N.num(st["stop"]), exit_)
+        if live:
             col = amber
-        else:                                                 # past its entry: what the setup did since
+        else:
             done = {"target": "target hit in the %s candle" % res["at"], "stop": "stop hit in the %s candle" % res["at"],
-                    "breakeven": "out at breakeven in the %s candle" % res["at"],
-                    "trail": "trailing stop hit in the %s candle (%+.1fR)" % (res["at"], res["R"]),
-                    "time": "flat 15:15" + (" (%+.1fR)" % res["R"] if trail else ""),
-                    "open": "open" + (", stop trailed to %s" % "{:,.0f}".format(res["stop_now"])
-                                      if trail and res.get("armed") else "")}[res["why"]]
-            text = "%s %s setup%s, not taken: %s sweep, entry %s at %s, stop %s, %s -> %s" % (
-                "SHORT" if short else "LONG", "(PE)" if short else "(CE)", strong, e["at"], "{:,.0f}".format(st["entry"]), at,
-                "{:,.0f}".format(st["stop"]), exit_ if trail else "target %s" % "{:,.0f}".format(st["target"]), done)
-            if outside:
-                text += " (outside your %s-%s window)" % (w[0], w[1])
-            col = {"target": GREEN, "stop": RED}.get(res["why"]) or (
-                (GREEN if res["R"] > 0 else RED) if res["why"] in ("trail", "time") else GREY)
-        out.append({"shape": "text", "point": {"time": e_t, "price": st["stop"]}, "text": text,
-                    "overrides": {"color": col, "fontsize": 12, "bold": True, "fillBackground": True,
-                                  "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}})
+                    "breakeven": "breakeven in the %s candle" % res["at"],
+                    "trail": "trailing stop hit in the %s candle" % res["at"],
+                    "time": "flat 15:15", "open": "open"}[res["why"]]
+            text += " | " + done
+            col = GREY
+        if outside:
+            text += " | outside your %s-%s window" % tuple(w)
+        out.append({"shape": "trend_line", "point": {"time": e_t, "price": st["entry"]},
+                    "point2": {"time": max(x_t, e_t + 600), "price": st["entry"]}, "text": text,
+                    "overrides": {"linecolor": col, "linewidth": 2, "showLabel": True,
+                                  "textcolor": col, "fontsize": 12}})
     for t in trades:
         if t.get("spot_entry") is None or t.get("spot_stop") is None or t.get("spot_target") is None:
             continue
