@@ -890,6 +890,36 @@ class RetestEntries(unittest.TestCase):
         entry = self.run_entry(rows)[-1]
         self.assertEqual(entry, self.run_entry(rows + [(111, 140, 80, 100)])[-1])
 
+    def test_intraday_buffer_preserves_extreme_floor_and_prefix(self):
+        rows = [(102, 110, 95, 108), (108, 112, 104, 111)]
+        cfg = dict(CFG, sweep_retest_stop="intraday")
+        event = self.run_entry(rows, config=cfg)[-1]
+        self.assertTrue(2 <= event["stop_buffer"] <= 8)
+        self.assertEqual(event, self.run_entry(rows + [(111, 200, 50, 180)], config=cfg)[-1])
+        adjusted = liq.restop([event], 100, 0.07, 15)[0]["setup"]
+        self.assertLess(adjusted["stop"], event["ext"])
+        self.assertGreaterEqual(adjusted["risk"], 15)
+        self.assertAlmostEqual(adjusted["entry"] - adjusted["stop"], adjusted["risk"])
+
+    def test_continuation_requires_close_beyond_retest_in_both_directions(self):
+        rows = [(102, 110, 95, 108), (108, 112, 104, 111), (111, 113, 110, 112), (112, 115, 111, 114)]
+        cfg = dict(CFG, sweep_retest_confirmation="break")
+        for side, data, price in [("SSL", rows, 114),
+                                  ("BSL", [(205-o,205-l,205-h,205-c) for o,h,l,c in rows], 91)]:
+            with self.subTest(side=side):
+                self.assertIn("waiting", self.run_entry(data[:3], side, cfg)[-1]["setup"]["none"])
+                entry = self.run_entry(data, side, cfg)[-1]
+                self.assertEqual((entry["i"], entry["retest_i"], entry["setup"]["entry"]), (3, 1, price))
+                self.assertEqual(entry, self.run_entry(data + [(100, 200, 50, 120)], side, cfg)[-1])
+
+    def test_continuation_expires_and_cancels(self):
+        rows = [(102, 110, 95, 108), (108, 112, 104, 111)]
+        cfg = dict(CFG, sweep_retest_confirmation="break")
+        expired = self.run_entry(rows + [(110, 113, 108, 111)] * 2 + [(111, 120, 110, 119)], config=cfg)[-1]
+        self.assertIn("expired", expired["setup"]["none"])
+        invalid = self.run_entry(rows + [(111, 120, 94, 119)], config=cfg)[-1]
+        self.assertIn("invalidated", invalid["setup"]["none"])
+
     def test_read_activates_only_on_retest_close_and_uses_its_timestamp(self):
         candles = ohlc([(102, 110, 95, 108), (108, 112, 104, 111), (111, 114, 109, 113)], start="09:30")
         zone = {"lo": 100, "hi": 105, "side": "SSL", "strength": 2, "label": "test"}
@@ -901,11 +931,18 @@ class RetestEntries(unittest.TestCase):
             waiting, _ = liq.read(dict(base, today=candles[:1], now=at("09:35")), config)
             ready, _ = liq.read(dict(base, today=candles[:2], now=at("09:40")), config)
             later, _ = liq.read(dict(base, today=candles, now=at("09:45")), config)
+            break_config = dict(config, sweep_retest_confirmation="break")
+            break_waiting, _ = liq.read(dict(base, today=candles[:2], now=at("09:40")), break_config)
+            break_ready, _ = liq.read(dict(base, today=candles, now=at("09:45")), break_config)
         self.assertIsNone(waiting["now"])
         self.assertEqual(ready["now"]["bar"], "2026-10-22 09:35:00")
         self.assertEqual(ready["now"]["setup"]["entry"], 111)
         self.assertIsNone(later["now"])
         self.assertIn("fresh rejection confirmed on the 09:35 candle", liq.report(ready))
+        self.assertIsNone(break_waiting["now"])
+        self.assertEqual(break_ready["now"]["setup"]["entry"], 113)
+        self.assertEqual(break_ready["now"]["bar"], "2026-10-22 09:40:00")
+        self.assertIn("continuation entry on the 09:40 candle", liq.report(break_ready))
 
 
 class StructureZones(unittest.TestCase):

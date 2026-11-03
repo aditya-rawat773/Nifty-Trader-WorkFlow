@@ -30,6 +30,8 @@ Only this tool's recorded drawing IDs are replaced, so retest drawings from the 
 
 ## Verification
 
+The experimental `sweep_retest_confirmation: "break"` setting waits for a completed close beyond the rejection candle's high for CE or low for PE. The next two candles are eligible. It cancels if the sweep extreme is reached or a candle closes through the zone's far edge. The entry timestamp, price, stop distance and entry-window checks use the continuation candle. `"rejection"` retains entry at the retest rejection close. A lower `sweep_max_stop` rejects entries requiring wider stops rather than moving their stops inside the invalidation level. See `ENTRY-QUALITY-PLAN.md` for the fixed comparison criteria.
+
 `python3 -m unittest discover -s tests` covers prefix invariance of levels/events, opening-low confirmation, bounded widths, round confluence, consumed PDC, body shelves already breached during confirmation, hourly/5-minute duplicate touches, pending overlap, model selection, and day-bounded drawings.
 
 `NIFTY_TRADER_HOME=<scratch> python3 research/levelzones_recall.py` compares all three models against the PDF example timings using the cached Dhan data. It does not calculate trade outcomes. The examples were used during development; timing recall is neither exact zone accuracy nor independent evidence of an edge.

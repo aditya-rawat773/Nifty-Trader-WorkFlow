@@ -116,6 +116,7 @@ def event_out(e, bars, datr, follow=S.outcome):
         if e.get("entry_model"):
             o["entry_model"] = e["entry_model"]
             o["reclaim_at"] = e["reclaim_t"].strftime("%H:%M")
+            o["retest_at"] = bars[e.get("retest_i", e["i"])]["t"].strftime("%H:%M")
         o["bars"], o["closes_beyond"] = e["bars"], e["closes_beyond"]
         st = dict(e["setup"])
         if "none" not in st:
@@ -172,7 +173,8 @@ def restop(events, datr, floor_atr, floor_pts):
         up = e["side"] == "BSL"
         d = -1 if up else 1
         entry = st["entry"]
-        stop = e["ext"] + S.BUF_ATR * datr if up else e["ext"] - S.BUF_ATR * datr
+        buffer = e.get("stop_buffer", S.BUF_ATR * datr)
+        stop = e["ext"] + buffer if up else e["ext"] - buffer
         risk, lo = abs(entry - stop), max(floor_pts, floor_atr * datr)
         widened = risk < lo
         if widened:
@@ -246,7 +248,11 @@ def read(d, cfg):
         raise LiquidityError("sweep_entry_model must be reclaim or retest")
     if entry_model == "retest":
         import retest
-        events = retest.entries(events, today, datr, cfg)
+        if cfg.get("sweep_retest_stop", "daily") not in ("daily", "intraday"):
+            raise LiquidityError("sweep_retest_stop must be daily or intraday")
+        if cfg.get("sweep_retest_confirmation", "rejection") not in ("rejection", "break"):
+            raise LiquidityError("sweep_retest_confirmation must be rejection or break")
+        events = retest.entries(events, today, datr, cfg, ctx["series"][:ctx["off"]])
     close = today[-1]["c"] if today else ctx["pdc"]
     bsl, ssl = S.pools_at(ctx, today, len(today))
     if not reference and cfg.get("sweep_htf_labels", True):                    # name the higher-timeframe levels inside each pool
@@ -261,7 +267,7 @@ def read(d, cfg):
         pending = [dict(x, zone=tag(x["zone"], x["j"])) for x in pending]
     bias_on = cfg.get("sweep_bias", "15m") == "15m"
     floor = (float(cfg.get("sweep_stop_floor", 0.07)), float(cfg.get("sweep_stop_floor_pts", 15)))
-    if floor != (S.MIN_RISK_ATR, S.MIN_RISK_PTS):            # another minimum stop than the frozen rule's
+    if floor != (S.MIN_RISK_ATR, S.MIN_RISK_PTS) or any("stop_buffer" in e for e in events):
         events = restop(events, datr, *floor)
     events = window_setups(events, cfg)
     strong_on = bool(cfg.get("sweep_strong", True))
@@ -282,7 +288,8 @@ def read(d, cfg):
                 why += "" if ok else "; " + no
             events[k] = dict(e, setup={"none": why}, weak=True)
             continue
-        confirmation = dict(e, j=e["i"]) if e.get("entry_model") == "retest" else e
+        rejection_i = e.get("retest_i", e["i"])
+        confirmation = dict(e, i=rejection_i, j=rejection_i) if e.get("entry_model") == "retest" else e
         ok, why = Q.check(confirmation, prior, today, weak_ok) if strong_on else (True, None)
         if bias_on:                                           # with the 15m trend
             b = B.at(prior, today, e["i"])
@@ -424,7 +431,9 @@ def report(o):
         if e.get("entry_model") == "retest":
             how = "reclaimed on the %s candle; pullback retest entry model" % e["reclaim_at"]
             if "none" not in e["setup"]:
-                how += "; fresh rejection confirmed on the %s candle" % e["at"]
+                how += "; fresh rejection confirmed on the %s candle" % e["retest_at"]
+                if e["at"] != e["retest_at"]:
+                    how += "; continuation entry on the %s candle" % e["at"]
         L.append("  %s  %s SWEEP of %s (%s): %s" % (e["at"], what.upper(), rng, lab, how))
         st = e["setup"]
         if "none" in st:
