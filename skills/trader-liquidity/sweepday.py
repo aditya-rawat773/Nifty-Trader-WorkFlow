@@ -265,6 +265,7 @@ def replay_day(cfg, day, start, words, draw=True, notify=False):
 
 def replay(a):
     cfg = N.config()
+    cfg.setdefault("sweep_level_model", "reference" if cfg.get("sweep_reference_zones") else "structure")
     if a.fresh and os.path.exists(N.path(N.ledger_name(True))):
         keep = N.path("ledger-replay-%s.json" % N.now_ist().strftime("%Y%m%d-%H%M%S"))
         os.rename(N.path(N.ledger_name(True)), keep)
@@ -295,6 +296,7 @@ def run(a):
 
 def _day(a):
     cfg = N.config()
+    cfg.setdefault("sweep_level_model", "reference" if cfg.get("sweep_reference_zones") else "structure")
     now = N.now_ist()
     ok, why = N.trading_day(now.date())
     if not ok:

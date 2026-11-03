@@ -232,11 +232,15 @@ def read(d, cfg):
     datr = S.atr_for(prior, day)
     if not datr:
         raise LiquidityError("no daily ATR for %s" % day)
-    ctx = S.context(prior, day, today, datr)
+    model = cfg.get("sweep_level_model", "reference" if cfg.get("sweep_reference_zones") else "legacy")
+    if model not in ("legacy", "reference", "structure"):
+        raise LiquidityError("sweep_level_model must be legacy, reference or structure")
+    reference = model in ("reference", "structure")
+    ctx = S.context(prior, day, today, datr, reference_zones=reference and model != "structure", level_model=model)
     events, pending = S.scan(ctx, today) if today else ([], [])
     close = today[-1]["c"] if today else ctx["pdc"]
     bsl, ssl = S.pools_at(ctx, today, len(today))
-    if cfg.get("sweep_htf_labels", True):                    # name the higher-timeframe levels inside each pool
+    if not reference and cfg.get("sweep_htf_labels", True):                    # name the higher-timeframe levels inside each pool
         extra = M.levels(prior, day)
 
         def tag(z, k):                                        # as of before today's bar k
@@ -308,9 +312,18 @@ def read(d, cfg):
          "prev": {"day": ctx["prev_day"].isoformat(), "h": ctx["pdh"], "l": ctx["pdl"], "c": ctx["pdc"]},
          "bsl": [zone_out(z, close, datr) for z in bsl[:6]], "ssl": [zone_out(z, close, datr) for z in ssl[:6]],
          "events": [event_out(e, today, datr, follow) for e in events], "pending": [], "now": None,
-         "window": [cfg["no_entries_before"], cfg["no_entries_after"]], "backtest": BACKTEST, "strong_only": strong_on,
+         "window": [cfg["no_entries_before"], cfg["no_entries_after"]], "backtest": None if reference else BACKTEST, "strong_only": strong_on,
          "bias": {"on": bias_on, "trend": cur["trend"], "kind": cur["kind"], "t": N.stamp(cur["t"]) if cur["t"] else None,
                   "level": cur["level"], "text": B.text(cur)}}
+    o["level_model"] = model
+    if reference:
+        o["reference_zones"] = ctx["reference_zones"]
+    if model == "structure":
+        o["tol"] = round(ctx["structure_zones"]["tolerance"], 2)
+        # Retain swept zones for this session's chart, starting at their confirmation time.
+        chart_zones = bsl + ssl + [e["zone"] for e in events if e["kind"] == "sweep"]
+        unique = {(z["side"], z["lo"], z["hi"]): z for z in chart_zones}
+        o["reference_zones"] = sorted(unique.values(), key=lambda z: abs((z["lo"] + z["hi"]) / 2 - close))[:12]
     for x in pending:
         z = x["zone"]
         up = z["side"] == "BSL"
@@ -453,6 +466,8 @@ def report(o):
         if not a <= o["as_of"][11:16] < b:
             L.append("  outside your entry window %s-%s: /trader-risk would block it" % (a, b))
     bt = o["backtest"]
+    if bt is None:
+        return "\n".join(L + ["", "This read uses the experimental liquidity zones. Historical results for this zone model are unavailable."])
     L += ["", "Honesty: the sweep rule was frozen and backtested on spot (%s): out of sample (%s) %+.3fR a trade after "
           "costs, t %.1f, %d trades; in the PDF's own period %+.3fR." % (bt["run"], bt["test"], bt["test_r"], bt["test_t"],
                                                                         bt["test_n"], bt["pdf_r"])]
@@ -879,6 +894,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         cfg = N.config()
+        cfg.setdefault("sweep_level_model", "reference" if cfg.get("sweep_reference_zones") else "structure")
         if a.cmd == "watch":
             if a.now:
                 raise LiquidityError("watch is live only; use --now without watch for a replay")

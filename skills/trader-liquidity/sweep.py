@@ -31,6 +31,7 @@ import datetime
 import math
 
 import ta
+import levelzones
 
 STEP = datetime.timedelta(minutes=5)
 TOL_ATR, TOL_MIN = 0.04, 5.0
@@ -63,9 +64,12 @@ def atr_for(days, day):
     return ta.daily_atr(sub)[day]
 
 
-def context(days, day, today, datr=None):
+def context(days, day, today, datr=None, reference_zones=False, level_model=None):
     """What is known about the session before its first bar, plus the swings of the prior
     sessions and `today` (bars so far). `days` holds prior sessions; today's bars are separate."""
+    if level_model not in (None, "legacy", "reference", "structure"):
+        raise ValueError("unknown liquidity level model: %s" % level_model)
+    reference_zones = reference_zones or level_model == "reference"
     ds = [x for x in sorted(days) if x < day]
     if not ds:
         raise ValueError("no prior session before %s" % day)
@@ -88,7 +92,48 @@ def context(days, day, today, datr=None):
     datr = datr if datr is not None else atr_for(days, day)
     return {"day": day, "prev_day": ds[-1], "pdh": max(b["h"] for b in prev), "pdl": min(b["l"] for b in prev),
             "pdc": prev[-1]["c"], "pwh": pwh, "pwl": pwl, "off": len(prior), "series": series, "swings": sw,
-            "datr": datr, "tol": tolerance(datr)}
+            "datr": datr, "tol": tolerance(datr),
+            "reference_zones": reference_levels(days, ds) if reference_zones else None,
+            "structure_zones": levelzones.candidates(days, day, today, datr) if level_model == "structure" else None}
+
+
+def reference_levels(days, prior_days):
+    """The chart's pre-open zones from up to five completed sessions before today."""
+    prev = days[prior_days[-1]]
+    recent = [bar for day in prior_days[-5:] for bar in days[day]]
+    closing = [b for b in prev if datetime.time(15, 15) <= b["t"].time() < datetime.time(15, 30)]
+    result = []
+
+    def add(label, lo, hi, side, weight):
+        if hi - lo < 0.025:
+            lo, hi = lo - 0.05, hi + 0.05
+        result.append({"label": label, "lo": round(lo, 2), "hi": round(hi, 2),
+                       "side": side, "strength": weight})
+
+    def wick(label, candles, high, weight):
+        if high:
+            add(label, min(max(b["o"], b["c"]) for b in candles), max(b["h"] for b in candles), "BSL", weight)
+        else:
+            add(label, min(b["l"] for b in candles), max(min(b["o"], b["c"]) for b in candles), "SSL", weight)
+
+    wick("PDH", [max(prev, key=lambda b: b["h"])], True, 2)
+    wick("PDL", [min(prev, key=lambda b: b["l"])], False, 2)
+    if len(closing) == 3:
+        add("PDC", min(b["l"] for b in closing), max(b["h"] for b in closing), None, 1)
+
+    pivots, hours = ta.swings(recent), ta.resample(recent, 60)
+    hour_swings = ta.swings(hours)
+    for kind, eq_label, hour_label in (("H", "EQH", "1H swing high"), ("L", "EQL", "1H swing low")):
+        touches = {}
+        for pivot in pivots:
+            if pivot["kind"] == kind:
+                touches.setdefault(round(pivot["price"] / 0.05), []).append(pivot["i"])
+        equal = sorted((indices for indices in touches.values() if len(indices) >= 2), key=lambda indices: indices[-1])
+        for indices in equal[-2:]:
+            wick(eq_label, [recent[i] for i in indices], kind == "H", len(indices))
+        for pivot in [p for p in hour_swings if p["kind"] == kind][-2:]:
+            wick(hour_label, [hours[pivot["i"]]], kind == "H", 2)
+    return result
 
 
 def _running(bars):
@@ -179,6 +224,24 @@ def zones(levels, side, tol):
 
 
 def pools_at(ctx, bars, t, run=None):
+    if ctx.get("structure_zones") is not None:
+        return levelzones.pools(ctx["structure_zones"], bars, t, ctx["pdc"])
+    if ctx.get("reference_zones") is not None:
+        hi, lo, _, _ = run or _running(bars)
+        price = bars[t - 1]["c"] if t else ctx["pdc"]
+        above, below = [], []
+        for z in ctx["reference_zones"]:
+            side = z["side"] or ("BSL" if price <= (z["lo"] + z["hi"]) / 2 else "SSL")
+            if side == "BSL" and price <= z["hi"] and hi[t] <= z["hi"]:
+                out = above
+            elif side == "SSL" and price >= z["lo"] and lo[t] >= z["lo"]:
+                out = below
+            else:
+                continue
+            label, weight = z["label"], z["strength"]
+            out.append(dict(z, side=side, labels=[label], kinds=[label], daily=label in DAILY,
+                            tier="strong" if weight >= 4 else "medium" if weight >= 2 else "weak"))
+        return sorted(above, key=lambda z: z["lo"]), sorted(below, key=lambda z: -z["hi"])
     above, below = levels_at(ctx, bars, t, run)
     return zones(above, "BSL", ctx["tol"]), zones(below, "SSL", ctx["tol"])
 
@@ -193,15 +256,24 @@ def scan(ctx, bars):
     and excursions still waiting for a close back at the last bar."""
     run = _running(bars)
     pending, events = [], []
+    reference = ctx.get("reference_zones") is not None or ctx.get("structure_zones") is not None
+    upper_edge, lower_edge = ("hi", "lo") if reference else ("lo", "hi")
     for t, b in enumerate(bars):
         bsl, ssl = pools_at(ctx, bars, t, run)
         busy = {_zone_key(x["zone"]) for x in pending}
+        def available(z):
+            if _zone_key(z) in busy:
+                return False
+            # A shelf may acquire another confirmed turn while its first breach is pending.
+            return ctx.get("structure_zones") is None or not any(
+                x["zone"]["side"] == z["side"] and x["zone"]["lo"] <= z["hi"] and z["lo"] <= x["zone"]["hi"]
+                for x in pending)
         new = []
         for z in bsl:
-            if b["h"] > z["lo"] and _zone_key(z) not in busy:
+            if b["h"] > z[upper_edge] and available(z):
                 new.append({"zone": z, "j": t, "ext": b["h"]})
         for z in ssl:
-            if b["l"] < z["hi"] and _zone_key(z) not in busy:
+            if b["l"] < z[lower_edge] and available(z):
                 new.append({"zone": z, "j": t, "ext": b["l"]})
         for x in new:
             events.append(_event("pierce", x, bars, t, ctx))
@@ -240,9 +312,11 @@ def _rank(e):
 def _event(kind, x, bars, t, ctx):
     z = x["zone"]
     up = z["side"] == "BSL"
+    near, far = (z["lo"], z["hi"]) if up else (z["hi"], z["lo"])
+    breach = far if ctx.get("reference_zones") is not None or ctx.get("structure_zones") is not None else near
     e = {"kind": kind, "side": z["side"], "i": t, "t": bars[t]["t"], "j": x["j"], "pierce_t": bars[x["j"]]["t"],
          "zone": z, "ext": x["ext"], "close": bars[t]["c"],
-         "depth": (x["ext"] - z["lo"]) if up else (z["hi"] - x["ext"])}
+         "depth": abs(x["ext"] - breach)}
     if kind == "sweep":
         beyond = sum(1 for b in bars[x["j"]:t] if (b["c"] >= z["lo"] if up else b["c"] <= z["hi"]))
         e["closes_beyond"] = beyond

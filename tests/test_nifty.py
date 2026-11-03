@@ -795,6 +795,161 @@ def fixture_days():
     return by
 
 
+class ReferenceZones(unittest.TestCase):
+    def test_sweep_requires_outer_breach_and_close_past_inner_edge(self):
+        for side, rows in [
+            ("BSL", [(99, 103, 98, 102), (102, 106, 101, 103), (103, 104, 97, 98)]),
+            ("SSL", [(106, 107, 102, 103), (103, 104, 99, 102), (102, 108, 101, 107)]),
+        ]:
+            with self.subTest(side=side):
+                candles = ohlc(rows)
+                zone = {"label": "test", "lo": 100, "hi": 105, "side": side, "strength": 2}
+                ctx = {"reference_zones": [zone], "pdc": candles[0]["o"], "datr": 100}
+                events, pending = sw.scan(ctx, candles[:1])
+                self.assertEqual((events, pending), ([], []))
+                events, pending = sw.scan(ctx, candles[:2])
+                self.assertEqual([(e["kind"], e["i"]) for e in events], [("pierce", 1)])
+                self.assertEqual(len(pending), 1)
+                events, pending = sw.scan(ctx, candles)
+                self.assertEqual([(e["kind"], e["i"]) for e in events], [("pierce", 1), ("sweep", 2)])
+                self.assertEqual(pending, [])
+                self.assertEqual(sw.pools_at(ctx, candles, 3), ([], []))
+
+    def test_sweepday_replay_uses_structure_zones_by_default(self):
+        sd = load("trader-liquidity", "sweepday")
+        day = datetime.date(2026, 10, 7)
+        with mock.patch.object(sd.N, "config", return_value=dict(CFG)), \
+                mock.patch.object(sd.N, "load_ledger", return_value={"trades": [], "cash": 200000}), \
+                mock.patch.object(sd.L, "cached_history", return_value={day: []}), \
+                mock.patch.object(sd, "replay_day") as replay_day, mock.patch.object(sd, "log"):
+            self.assertEqual(sd.main(["replay", "--start", str(day), "--end", str(day), "--no-draw"]), 0)
+        self.assertEqual(replay_day.call_args.args[0]["sweep_level_model"], "structure")
+
+    def test_october_7_uses_the_same_preopen_zones_for_detection_and_chart(self):
+        days = fixture_days()
+        day = datetime.date(2026, 10, 7)
+        prior = {d: bars for d, bars in days.items() if d < day}
+        config = dict(CFG, sweep_reference_zones=True)
+        base = {"day": day, "now": at("09:00", day), "prior": prior, "dh": None, "offline": "fixture", "live": False}
+        preopen, _ = liq.read(dict(base, today=[]), config)
+        later, _ = liq.read(dict(base, now=at("15:30", day), today=days[day]), config)
+        zones = preopen["reference_zones"]
+        self.assertEqual(zones, later["reference_zones"])
+        self.assertEqual(zones[:3], [
+            {"label": "PDH", "lo": 22776.05, "hi": 22776.15, "side": "BSL", "strength": 2},
+            {"label": "PDL", "lo": 22561.60, "hi": 22585.00, "side": "SSL", "strength": 2},
+            {"label": "PDC", "lo": 22717.70, "hi": 22776.10, "side": None, "strength": 1},
+        ])
+        self.assertEqual(len(zones), 7)
+        self.assertEqual(liq.TV.spec(preopen), liq.TV.spec(later))
+        rectangles = [shape for shape in liq.TV.spec(later) if shape["shape"] == "rectangle"]
+        self.assertEqual([(s["point2"]["price"], s["point"]["price"]) for s in rectangles],
+                         [(z["lo"], z["hi"]) for z in zones])
+
+
+class StructureZones(unittest.TestCase):
+    def test_prefixes_preserve_levels_and_confirmed_events(self):
+        days = fixture_days()
+        for day in (datetime.date(2026, 10, 7), datetime.date(2026, 10, 19)):
+            today = days[day]
+            full = sw.context(days, day, today, level_model="structure")
+            complete, _ = sw.scan(full, today)
+            for t in range(len(today) + 1):
+                with self.subTest(day=day, bars=t):
+                    prefix = sw.context(days, day, today[:t], level_model="structure")
+                    self.assertEqual(sw.pools_at(prefix, today[:t], t), sw.pools_at(full, today, t))
+                    events, _ = sw.scan(prefix, today[:t])
+                    self.assertEqual(events, [e for e in complete if e["i"] < t])
+
+    def test_opening_low_confirmed_before_october_7_sweep(self):
+        days = fixture_days()
+        day = datetime.date(2026, 10, 7)
+        today = days[day]
+        ctx = sw.context(days, day, today, level_model="structure")
+        self.assertFalse(any("opening low" in z["labels"] for z in sw.pools_at(ctx, today, 2)[1]))
+        zone = next(z for z in sw.pools_at(ctx, today, 3)[1] if "opening low" in z["labels"])
+        self.assertLessEqual(zone["lo"], 22600)
+        self.assertGreaterEqual(zone["hi"], 22600)
+        self.assertIn("round 22600", zone["labels"])
+        self.assertEqual(zone["start"], "2026-10-07T09:30:00")
+        events, _ = sw.scan(ctx, today)
+        sweep = next(e for e in events if e["kind"] == "sweep" and e["t"] == at("09:40", day) and e["side"] == "SSL")
+        self.assertEqual((sweep["zone"]["lo"], sweep["zone"]["hi"]), (zone["lo"], zone["hi"]))
+        shape = liq.TV.spec({"session": str(day), "reference_zones": [zone]})[0]
+        self.assertEqual(shape["point"]["time"], liq.TV.ts(str(day), "09:30"))
+
+    def test_zones_stay_narrow_and_rounds_need_an_existing_level(self):
+        days = fixture_days()
+        day = datetime.date(2026, 10, 7)
+        ctx = sw.context(days, day, days[day], level_model="structure")
+        tol = ctx["structure_zones"]["tolerance"]
+        for t in range(len(days[day]) + 1):
+            bsl, ssl = sw.pools_at(ctx, days[day], t)
+            for zone in bsl + ssl:
+                self.assertLessEqual(zone["hi"] - zone["lo"], 4 * tol + 0.01)
+                self.assertTrue(any(not label.startswith("round ") for label in zone["labels"]))
+                for label in zone["labels"]:
+                    if label.startswith("round "):
+                        self.assertTrue(zone["lo"] <= float(label.split()[1]) <= zone["hi"])
+
+    def test_pdc_is_consumed_once_and_cannot_flip_sides_afterward(self):
+        prior = {D - datetime.timedelta(days=1): bars([100] * 12, day=D - datetime.timedelta(days=1))}
+        today = ohlc([(100, 101, 98, 100), (100, 103, 99, 102), (102, 104, 97, 100)])
+        ctx = sw.context(prior, D, today, datr=100, level_model="structure")
+        self.assertTrue(any("PDC" in z["labels"] for side in sw.pools_at(ctx, today, 0) for z in side))
+        for t in range(1, len(today) + 1):
+            self.assertFalse(any("PDC" in z["labels"] for side in sw.pools_at(ctx, today, t) for z in side))
+
+    def test_body_shelf_breached_before_confirmation_is_excluded(self):
+        prior = {D - datetime.timedelta(days=1): bars([90] * 12, day=D - datetime.timedelta(days=1))}
+        today = ohlc([(100, 102, 98, 101), (103, 105, 100, 104), (108, 115, 107, 110),
+                      (108, 114, 102, 109), (104, 108, 99, 105)])
+        ctx = sw.context(prior, D, today, datr=100, level_model="structure")
+        self.assertFalse(any(c["label"] == "body shelf high" and c["price"] == 110
+                             for c in ctx["structure_zones"]["candidates"]))
+
+    def test_pending_shelf_does_not_duplicate_when_zone_changes(self):
+        today = ohlc([(100, 107, 99, 104), (104, 108, 98, 99)])
+        zone = {"label": "shelf", "lo": 100, "hi": 105, "side": "BSL", "strength": 2}
+        ctx = {"structure_zones": {}, "datr": 100}
+        with mock.patch.object(sw, "pools_at", side_effect=[([zone], []), ([dict(zone, hi=106)], [])]):
+            events, pending = sw.scan(ctx, today)
+        self.assertEqual([(e["kind"], e["i"]) for e in events], [("pierce", 0), ("sweep", 1)])
+        self.assertEqual(pending, [])
+
+    def test_hourly_and_five_minute_extreme_are_one_touch(self):
+        days = fixture_days()
+        day = datetime.date(2026, 10, 19)
+        ctx = sw.context(days, day, days[day], level_model="structure")
+        state = ctx["structure_zones"]
+        for c in state["candidates"]:
+            if c["label"] in ("1H high", "1H low"):
+                field = "h" if c["side"] == "BSL" else "l"
+                self.assertEqual(state["series"][c["origin"]][field], c["price"])
+
+    def test_read_model_selection_and_day_bounded_level_drawings(self):
+        days = fixture_days()
+        day = datetime.date(2026, 10, 7)
+        d = {"day": day, "now": at("15:30", day), "today": days[day],
+             "prior": {k: v for k, v in days.items() if k < day}, "dh": None, "offline": "fixture", "live": False}
+        o, _ = liq.read(d, dict(CFG, sweep_level_model="structure"))
+        self.assertEqual(o["level_model"], "structure")
+        self.assertIsNone(o["backtest"])
+        self.assertLess(o["tol"], sw.tolerance(o["datr"]))
+        shapes = liq.TV.spec(o)
+        self.assertTrue(shapes)
+        self.assertEqual(set(s["shape"] for s in shapes), {"rectangle", "text"})
+        for s in shapes:
+            self.assertTrue(liq.TV.ts(str(day), "09:15") <= s["point"]["time"] < liq.TV.ts(str(day), "15:30"))
+            if s["shape"] == "rectangle":
+                self.assertEqual(s["point2"]["time"], liq.TV.ts(str(day), "15:30"))
+                self.assertFalse(s["overrides"]["extendRight"])
+        legacy, _ = liq.read(d, dict(CFG, sweep_reference_zones=True, sweep_level_model="legacy"))
+        self.assertNotIn("reference_zones", legacy)
+        with self.assertRaises(liq.LiquidityError):
+            liq.read(d, dict(CFG, sweep_level_model="typo"))
+
+
 class Pyramid(unittest.TestCase):
     """Adding lots to a working sweep trade (pyramid.py): a 5m close across PDH / PDL / PDC / PW or a round 100."""
     RULES = dict(N.DEFAULTS, no_entries_after="15:00", sweep_max_stop=40, sweep_pyramid="level", sweep_pyramid_max=2,
@@ -1572,7 +1727,8 @@ class Liquidity(unittest.TestCase):
         p = subprocess.run([sys.executable, os.path.join(ROOT, "skills", "trader-liquidity", "liquidity.py"),
                             "--now", "2026-10-19 09:30"], capture_output=True, text=True, env=dict(os.environ))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("BUY-SIDE SWEEP of 23,150", p.stdout)
+        self.assertIn("BUY-SIDE SWEEP", p.stdout)
+        self.assertIn("experimental liquidity zones", p.stdout)
         self.assertTrue(os.path.exists(os.path.join(HOME, "liquidity.json")))
 
 

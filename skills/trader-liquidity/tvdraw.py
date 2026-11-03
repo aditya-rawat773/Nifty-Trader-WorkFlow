@@ -62,6 +62,40 @@ def spec(o, trades=()):
     """The shapes for a read `o` (liquidity.read) and today's paper trades/positions (sweep setups).
     Pure: same input, same shapes."""
     day = o["session"]
+    if "reference_zones" in o:
+        start, end = ts(day, "09:15"), ts(day, "15:25")
+        rectangles, labels = [], []
+        zones = o["reference_zones"]
+        structure = o.get("level_model") == "structure"
+        if structure:
+            zones = sorted(zones, key=lambda z: z["lo"])
+            end = ts(day, "15:30")
+        previous_price, lane = None, 0
+        for zone in zones:
+            side, label = zone["side"], zone["label"]
+            color = RED if side == "BSL" else GREEN if side == "SSL" else BLUE
+            fill = FILL[side] % "0.14" if side else "rgba(41,98,255,0.14)"
+            lo, hi = zone["lo"], zone["hi"]
+            zone_start = stamp_ts(zone["start"]) if zone.get("start") else start
+            if zone_start >= end:
+                continue
+            rectangles.append({"shape": "rectangle", "point": {"time": zone_start, "price": hi},
+                               "point2": {"time": end, "price": lo},
+                               "overrides": {"color": color, "linewidth": 2, "fillBackground": True,
+                                             "backgroundColor": fill, "extendRight": False}})
+            # Give overlapping daily and swing zones independent label positions.
+            label_time = max(zone_start, ts(day, "12:00" if label == "PDH" else "09:20"))
+            price = hi - (hi - lo) * (0.2 if label == "1H swing high" else 0.5)
+            if structure:
+                gap = max(2, o.get("datr", 200) * 0.015)
+                lane = (lane + 1) % 3 if previous_price is not None and hi - previous_price < 4 * gap else 0
+                slots = ("12:30", "13:00", "13:30") if hi > o.get("close", hi) + o.get("datr", 200) * 0.15 else ("10:45", "11:15", "11:45")
+                label_time = max(zone_start, ts(day, slots[lane]))
+                price, previous_price = hi + gap, hi
+                label = "%s %s | %s" % (side, _rng(lo, hi), label)
+            labels.append({"shape": "text", "point": {"time": label_time, "price": price}, "text": label,
+                           "overrides": {"color": color, "fontsize": 11, "bold": True}})
+        return rectangles + labels
     start = ts(o["prev"]["day"], "09:15")                     # pools start at the prior session's open
     end = ts(day, "15:25")
     out = []
