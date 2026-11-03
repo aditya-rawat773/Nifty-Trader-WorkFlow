@@ -131,7 +131,7 @@ def event_out(e, bars, datr, follow=S.outcome):
         if e.get("against"):
             o["against"] = True                               # against the 15m trend: not drawn, not rung
         if e.get("weak"):
-            o["weak"] = True                                  # skipped (no setup): drawn as SKIPPED, not rung
+            o["weak"] = True                                  # not a strong setup: not drawn, not rung
     return o
 
 

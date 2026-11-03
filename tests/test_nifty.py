@@ -1141,17 +1141,9 @@ class Liquidity(unittest.TestCase):
         self.assertEqual(by[("09:20", "BSL")]["setup"], {"none": "not strong: no rejection candle (pin bar or engulfing)"})
         self.assertTrue(by[("09:20", "BSL")]["weak"])
         self.assertEqual(by[("13:40", "SSL")]["setup"], {"none": "not strong: the swept pool is weak"})
-        sp = liq.TV.spec(o)
-        texts = [s.get("text", "") for s in sp]
-        self.assertFalse(any(t.startswith("SHORT") for t in texts), texts)              # no setup label, no position
-        self.assertFalse(any(s["shape"] == "short_position" for s in sp))
-        skipped = {t.split(" (")[0]: t for t in texts if t.startswith("SKIPPED")}       # drawn grey, with why
-        self.assertTrue(skipped["SKIPPED SHORT 09:20"].endswith("\nno pin bar / engulfing"))
-        self.assertTrue(skipped["SKIPPED LONG 13:40"].endswith("\nthe swept pool is weak"))
-        label = next(s for s in sp if s.get("text", "").startswith("SKIPPED SHORT 09:20"))
-        self.assertEqual((label["shape"], label["overrides"]["color"]), ("text", liq.TV.GREY))
-        self.assertGreater(label["point"]["price"], by[("09:20", "BSL")]["zone"]["hi"])  # above a BSL pool, apart
-        self.assertTrue(any(s["shape"] == "rectangle" and s["overrides"].get("linestyle") == 2 for s in sp))
+        texts = [s.get("text", "") for s in liq.TV.spec(o)]
+        self.assertFalse(any(t.startswith(("BSL swept 09:20", "SHORT", "SSL swept 13:40", "SKIPPED")) for t in texts),
+                         texts)                                                         # skipped sweeps: not drawn
         self.assertTrue(any(t.startswith("LONG (CE) setup [medium pool, pin bar (09:15 candle)], not taken")
                             for t in texts), texts)
         rang = [t for t, _, ring in liq.new_events(o, set()) if ring]
@@ -1212,8 +1204,6 @@ class Liquidity(unittest.TestCase):
         pdh = next(e for e in both["events"] if e["kind"] == "sweep" and (e["at"], e["side"]) == ("09:20", "BSL"))
         self.assertRegex(pdh["setup"]["none"],
                          r"^stop \d+ pts away, over the 10-pt limit; no rejection candle \(pin bar or engulfing\)$")
-        self.assertRegex(next(s["text"] for s in liq.TV.spec(both) if s.get("text", "").startswith("SKIPPED SHORT 09:20")),
-                         r"\nstop \d+ pts > 10 limit; no pin bar / engulfing$")
         tight, _ = self.read_1019("09:21", dict(CFG, sweep_max_stop=10))         # 0.05 ATR of buffer alone is 15 pts
         self.assertEqual(tight["pending"], [])
         loose, _ = self.read_1019("09:21", dict(CFG, sweep_max_stop=0))
