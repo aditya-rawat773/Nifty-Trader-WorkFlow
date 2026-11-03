@@ -8,8 +8,9 @@
     python3 sweepday.py schedule-status
 
 What it does on its own: draws the liquidity map on the TradingView "Claude " layout, redraws it
-after every closed 5-minute bar (sweeps, held breaks, paper positions), notifies on tradeable
-sweeps, settles open PAPER positions at their stop, target or flat-by (it never opens one), and
+after every closed 5-minute bar (sweeps, held breaks, paper positions), notifies each trade stage
+(stages.py: PLANNING LONG / SHORT ENTRY, PLAN CANCELLED, BUY NOW / SELL NOW, ADD NOW, MOVE SL TO
+BREAKEVEN, BOOK PROFIT, CLOSE TRADE), settles open PAPER positions at their stop, target or flat-by (it never opens one), and
 writes an end-of-day summary with a picture of the session. Taking a trade stays in Claude,
 after your yes (/trader-sweep-day). Never a real order.
 """
@@ -27,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "trader-analysis"), os.path.join(HERE, "..", "..", "lib")]
 import niftyopt as N  # noqa: E402
 import liquidity as L  # noqa: E402
+import stages as ST  # noqa: E402
 import tvdraw as TV  # noqa: E402
 
 LABEL = "com.dayt.trader-sweepday"
@@ -218,7 +220,7 @@ def replay_day(cfg, day, start, words, draw=True):
                                               ", ".join(L.zone_text(z)[0] for z in o["ssl"][:3])))
         if draw and tv_ok:
             log("drew the pre-open map: %s" % L.draw_quietly(o, cfg, True))
-    seen = set()
+    seen, stg = set(), ST.Stages()
     for b in hist[day]:
         now = b["t"] + STEP
         if now <= t0:
@@ -227,6 +229,8 @@ def replay_day(cfg, day, start, words, draw=True):
         o, _ = L.read(d, cfg)
         for title, msg, ring in L.new_events(o, seen):
             log("%s %s: %s" % ("RING" if ring else "    ", title, msg))
+        for title, msg in stg.step(o, ST.taken_bars(N.load_ledger(cfg, True))):
+            log("STAGE %s: %s" % (title, msg))                  # a replay logs its alerts, never sends them
         if N.load_ledger(cfg, True)["positions"]:
             chain("paper", "manage", "--now", N.stamp(now))
         if o["now"] and o["now"]["sweep_at"] == b["t"].strftime("%H:%M") and not N.load_ledger(cfg, True)["positions"]:
@@ -284,6 +288,7 @@ def _day(a):
     until = min(N.parse_hhmm(a.until), N.CLOSE)
     once = Once(cfg)
     seen, last_bar, preopen_drawn, last_o, last_trend = set(), None, False, None, None
+    stg = ST.Stages()
     catch_up = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP   # started late: a restart, or the Mac woke
     log("sweep day started; watching until %s IST" % until.strftime("%H:%M"))
     while True:
@@ -336,11 +341,17 @@ def _day(a):
                            if not (n and e["kind"] == "sweep" and e["bar"] == n["bar"] and e["side"] == n["side"])]
                     for title, msg, _ in L.new_events(dict(o, events=old), seen):
                         log("    (earlier today) %s: %s" % (title, msg))
+                    stg.seed(o)                                  # what already happened is not alerted again
                     catch_up = False
+                alerts = stg.step(o, ST.taken_bars(N.load_ledger(cfg)))
+                cancelled = any(t == "PLAN CANCELLED" for t, _ in alerts)
                 for title, msg, ring in L.new_events(o, seen):
-                    log("%s %s: %s" % (">>>" if ring else "   ", title, msg))
-                    if ring:
-                        N.notify(title, msg + " Take it in Claude: /trader-sweep-day", cfg)
+                    log("    %s: %s" % (title, msg))
+                    if ring and "break held" in title and not cancelled:  # a strong pool's held break, not already
+                        N.notify(title, msg, cfg)                         # told as a cancelled plan
+                for title, msg in alerts:
+                    log(">>> %s: %s" % (title, msg))
+                    N.notify(title, msg, cfg)
                 settle_paper(cfg)
                 if tv_ok:
                     r = L.draw_quietly(o, cfg)

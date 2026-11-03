@@ -1572,6 +1572,139 @@ class Liquidity(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(HOME, "liquidity.json")))
 
 
+stg = load("trader-liquidity", "stages")
+
+
+def ev_sweep(at_, side, setup, pierced=None, edge=23000.0):
+    return {"kind": "sweep", "side": side, "bar": "2026-11-02 %s:00" % at_, "at": at_, "pierced_at": pierced or at_,
+            "edge": edge, "zone": {"lo": edge, "hi": edge, "labels": ["round"]}, "setup": setup}
+
+
+def st_open(d="long", why="open", R=0.0, armed=False, adds=()):
+    return {"dir": d, "option": "CE" if d == "long" else "PE", "entry": 23000.0, "stop": 22970.0, "risk": 30.0,
+            "target": 23060.0, "be_level": 23030.0, "exit_model": "trail",
+            "result": {"why": why, "R": R, "exit": 23000.0, "at": "11:00", "armed": armed, "stop_now": 22970.0},
+            "adds": list(adds)}
+
+
+def pend(side, since, level):
+    return {"side": side, "since": since, "confirm_level": level, "extreme": level + (10 if side == "BSL" else -10),
+            "confirm_close": "below" if side == "BSL" else "above", "deadline": "10:30",
+            "zone": {"lo": level, "hi": level, "labels": ["round"]}}
+
+
+def read_o(events=(), pending=(), now=None, add_now=None):
+    return {"events": list(events), "pending": list(pending), "now": now, "add_now": add_now, "datr": 300.0, "tol": 12.0}
+
+
+class Stages(unittest.TestCase):
+    """stages.py: one alert per trade stage, in the user's words, never twice, never for what already happened."""
+
+    def titles(self, s, o, taken=()):
+        return [t for t, _ in s.step(o, set(taken))]
+
+    def test_plan_then_cancel_for_each_reason(self):
+        s = stg.Stages()
+        self.assertEqual(self.titles(s, read_o(pending=[pend("BSL", "10:00", 23100), pend("BSL", "10:00", 23200),
+                                                        pend("SSL", "10:05", 22900)])),
+                         ["PLANNING SHORT ENTRY", "PLANNING SHORT ENTRY", "PLANNING LONG ENTRY"])   # two pools, one bar
+        self.assertEqual(self.titles(s, read_o(pending=[pend("BSL", "10:00", 23104), pend("BSL", "10:00", 23200),
+                                                        pend("SSL", "10:05", 22900)])), [])   # re-clustered: same plan
+        held = dict(ev_sweep("10:30", "BSL", {}, "10:00", 23100), kind="accepted")
+        no = ev_sweep("10:10", "SSL", {"none": "stop 52 pts away, over the 40-pt limit"}, "10:05", 22900)
+        out = s.step(read_o(events=[held, no], pending=[pend("BSL", "10:00", 23200)]), set())
+        self.assertEqual([t for t, _ in out], ["PLAN CANCELLED", "PLAN CANCELLED"])
+        self.assertIn("the break held", out[0][1])
+        self.assertIn("stop 52 pts away", out[1][1])
+        out = s.step(read_o(events=[held, no]), set())                         # 23,200 left the WATCH list
+        self.assertEqual(out[0][0], "PLAN CANCELLED")
+        self.assertIn("went too far", out[0][1])
+        self.assertEqual(self.titles(s, read_o(events=[held, no])), [])
+
+    def test_a_setup_from_buy_now_to_book_profit(self):
+        s = stg.Stages()
+        s.step(read_o(pending=[pend("SSL", "09:30", 23000)]), set())
+        e = ev_sweep("09:35", "SSL", st_open(), "09:30")
+        self.assertEqual(self.titles(s, read_o(events=[e])), ["BUY NOW · long NIFTY"])   # no cancel: it became a setup
+        add = {"n": 1, "max": 2, "at": "09:55", "price": 23040.0, "levels": ["PDC 23,035"]}
+        e = ev_sweep("09:35", "SSL", st_open(armed=True, adds=[add]), "09:30")
+        self.assertEqual(self.titles(s, read_o(events=[e])), ["MOVE SL TO BREAKEVEN", "ADD NOW · +1 lot CE"])
+        e = ev_sweep("09:35", "SSL", st_open(why="trail", R=3.5, armed=True, adds=[add]), "09:30")
+        out = s.step(read_o(events=[e]), set())
+        self.assertEqual([t for t, _ in out], ["BOOK PROFIT · trailing stop"])
+        self.assertIn("+3.5R", out[0][1])
+        self.assertEqual(self.titles(s, read_o(events=[e])), [])
+
+    def test_sell_now_says_buy_the_pe_and_stops_say_sl_hit(self):
+        s = stg.Stages()
+        e = ev_sweep("10:25", "BSL", st_open("short"))
+        now = {"bar": e["bar"], "side": "BSL", "contract": {"name": "NIFTY 09 NOV 23700 PE", "ask": 120.5}}
+        out = s.step(read_o(events=[e], now=now), set())
+        self.assertEqual(out[0][0], "SELL NOW · short NIFTY")
+        self.assertTrue(out[0][1].startswith("BUY the NIFTY 09 NOV 23700 PE @ 120.50."), out[0][1])
+        e = ev_sweep("10:25", "BSL", st_open("short", why="stop", R=-1.0))
+        self.assertEqual(self.titles(s, read_o(events=[e])), ["CLOSE TRADE · SL hit"])
+
+    def test_a_paper_trade_leaves_the_exit_to_the_broker(self):
+        s = stg.Stages()
+        e = ev_sweep("10:25", "BSL", st_open("short"))
+        s.step(read_o(events=[e]), set())
+        e = ev_sweep("10:25", "BSL", st_open("short", why="stop", R=-1.0))
+        led = {"positions": [], "trades": [{"setup": "sweep", "signal_time": "2026-11-02 10:30:00"}]}
+        self.assertEqual(stg.taken_bars(led), {"2026-11-02 10:25:00"})
+        self.assertEqual(self.titles(s, read_o(events=[e]), stg.taken_bars(led)), [])
+        self.assertEqual(paper.exit_title({"reason": "stop", "pnl": -900}), "CLOSE TRADE · SL hit")
+        self.assertEqual(paper.exit_title({"reason": "trail", "pnl": 7164}), "BOOK PROFIT · trailing stop")
+        self.assertEqual(paper.exit_title({"reason": "time", "pnl": -50}), "CLOSE TRADE · 15:15")
+
+    def test_a_replaced_setup_says_plan_changed(self):
+        s = stg.Stages()
+        s.step(read_o(events=[ev_sweep("10:00", "BSL", st_open("short"))]), set())
+        out = s.step(read_o(events=[ev_sweep("10:00", "BSL", {"none": "replaced by the stronger 10:10 setup (pool 3)"}),
+                                    ev_sweep("10:10", "BSL", st_open("short"))]), set())
+        self.assertEqual([t for t, _ in out], ["PLAN CHANGED", "SELL NOW · short NIFTY"])
+        self.assertIn("replaced by the stronger 10:10 setup", out[0][1])
+
+    def test_a_late_start_alerts_only_what_is_still_live(self):
+        done = ev_sweep("09:35", "SSL", st_open(why="stop", R=-1.0))
+        armed = ev_sweep("10:20", "BSL", st_open("short", armed=True))
+        live = ev_sweep("11:05", "SSL", st_open())
+        o = read_o(events=[done, armed, live], pending=[pend("BSL", "11:00", 23300)],
+                   now={"bar": live["bar"], "side": "SSL"})
+        s = stg.Stages()
+        s.seed(o)
+        self.assertEqual(self.titles(s, o), ["PLANNING SHORT ENTRY", "BUY NOW · long NIFTY"])
+        armed = ev_sweep("10:20", "BSL", st_open("short", why="trail", R=1.8, armed=True))
+        self.assertEqual(self.titles(s, read_o(events=[done, armed, live])), ["PLAN CANCELLED", "BOOK PROFIT · trailing stop"])
+
+    def test_19_oct_bar_by_bar_and_a_replay_never_notifies(self):
+        days = fixture_days()
+        d = datetime.date(2026, 10, 19)
+        prior = {x: v for x, v in days.items() if x < d}
+        s, got = stg.Stages(), []
+        for b in days[d]:
+            now = b["t"] + datetime.timedelta(minutes=5)
+            today = [x for x in days[d] if x["t"] + datetime.timedelta(minutes=5) <= now]
+            o = liq.read({"day": d, "now": now, "prior": prior, "today": today, "dh": None, "offline": "t",
+                          "live": False}, CFG)[0]
+            got += [t for t, _ in s.step(o, set())]
+        self.assertEqual(len(got), len(set((t, i) for i, t in enumerate(got))))
+        self.assertIn("BUY NOW · long NIFTY", got)                            # the 09:15 long (see the bias test)
+        self.assertEqual(sum(t.startswith(("BOOK PROFIT", "CLOSE TRADE")) for t in got),
+                         sum(t.startswith(("BUY NOW", "SELL NOW")) for t in got) - sum(t == "PLAN CHANGED" for t in got))
+        sd = load("trader-liquidity", "sweepday")
+        rang, logged = [], []
+        with mock.patch.object(sd.L, "cached_history", return_value=days), \
+                mock.patch.object(sd, "token_state", return_value=(True, "ok")), \
+                mock.patch.object(sd, "tv_state", return_value=(False, "off")), \
+                mock.patch.object(sd, "take_replay"), mock.patch.object(sd, "take_replay_add"), \
+                mock.patch.object(sd, "end_of_day"), mock.patch.object(sd, "log", side_effect=logged.append), \
+                mock.patch.object(sd.N, "notify", side_effect=lambda *a, **k: rang.append(a)):
+            sd.replay_day(CFG, d, datetime.time(9, 0), "test", draw=False)
+        self.assertEqual(rang, [])
+        self.assertTrue(any(l.startswith("STAGE BUY NOW") for l in logged), logged[:20])
+
+
 class Pipeline(unittest.TestCase):
     """The whole chain on the recorded Oct 22 session, as the skills run it."""
 

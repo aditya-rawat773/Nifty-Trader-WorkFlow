@@ -32,7 +32,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 | --- | --- | --- |
 | 09:00 | 0. preflight: Dhan token, TradingView on the Claude layout | background job |
 | 09:00 | 1. pre-open liquidity map drawn on TradingView | background job |
-| 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, ring on tradeable sweeps and held breaks of strong pools. On the chart: an amber **WATCH** box while a pool is pierced (the close that would confirm, and by when), then a **SETUP** box when it confirms (enter at that candle's close; stop and 2R target drawn). Each setup's box stays on the chart, ending at the candle that hits its stop or target (until then at the latest candle). After 3 candles its label shows the result instead (open, target, stopped, flat) | background job |
+| 09:15–15:30 | 2. watch every closed 5-min bar: redraw, log pierces, alert each trade stage (PLANNING, BUY / SELL NOW, PLAN CANCELLED, ADD NOW, SL to breakeven, BOOK PROFIT / CLOSE TRADE). On the chart: an amber **WATCH** box while a pool is pierced (the close that would confirm, and by when), then a **SETUP** box when it confirms (enter at that candle's close; stop and 2R target drawn). Each setup's box stays on the chart, ending at the candle that hits its stop or target (until then at the latest candle). After 3 candles its label shows the result instead (open, target, stopped, flat) | background job |
 | on a ring | 3. take the setup: entry → exit → budget → risk → ticket | Claude, this workflow |
 | on the user's yes | 4. paper fill, then manage to stop / target / 15:15 | Claude starts it; the job also settles exits each bar |
 | on an ADD ring | 4b. add 1 lot to the open trade: add → exit → budget (1 lot) → risk → ticket → the user's yes. On the chart: a blue **▲ ADD** label at each add close and a blue dashed **NEXT ADD** line at the level the next close must cross | Claude, this workflow |
@@ -42,7 +42,20 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 ## Stage 0–2: the background job (nothing for Claude to do unless asked)
 
 - It runs `python3 -u $LIQ/sweepday.py run` from `~/Library/LaunchAgents/com.dayt.trader-sweepday.plist` at 09:00 on weekdays. It exits at once on NSE holidays.
-- Started after the first candle (a restart, or the Mac woke late), it logs the day's earlier events as "(earlier today)" and rings only for a setup that is still live.
+- **Alerts, one per trade stage** (`stages.py`, alerts only; since 3 Nov):
+
+  | alert | when |
+  |---|---|
+  | PLANNING LONG / SHORT ENTRY | a pool is pierced and its sweep could still give a setup (a WATCH box): the close that would confirm, by when, the option and the rough stop |
+  | PLAN CANCELLED | that pierce ended without a setup: the break held, the sweep gave none (with the reason), or it went too far for the stop |
+  | BUY NOW · long NIFTY / SELL NOW · short NIFTY | a sweep confirmed with a setup. SELL NOW means short NIFTY by **buying the PE**; an option is never written |
+  | ADD NOW · +1 lot | a level-cross add to the open setup |
+  | MOVE SL TO BREAKEVEN | the setup reached +1R |
+  | PLAN CHANGED | an announced setup was replaced by a stronger one |
+  | BOOK PROFIT · … / CLOSE TRADE · SL hit, breakeven, 15:15 | the setup ended. If you took it on paper, the paper broker sends this alert instead, with the ₹ P&L |
+
+  A strong pool's held break still rings unless a PLAN CANCELLED already said so. Replays (and dashboard backtests) only log these as `STAGE …` lines; they never notify.
+- Started after the first candle (a restart, or the Mac woke late), it logs the day's earlier events as "(earlier today)" and alerts only what is still live: a pending pierce, a live setup or add, and later stages of setups already open.
 - **Stop limit** (rule `sweep_max_stop`, 40): no setup if the NIFTY stop is more than 40 points from the entry. This is checked first.
 - **One at a time** (rule `sweep_overlap`, "stronger"): if a setup confirms while another is still open, the one with the stronger pool stays and the other is hidden.
 - **Strong setups only** (rule `sweep_strong`, on by default): a pool (weak ones too, rule `sweep_weak_pools`, but only with the 15m trend), plus a pin bar or engulfing candle at the sweep. Anything else is hidden and never rings; the log gives every reason (stop over the limit, no rejection candle, another setup open). Not tested for P&L.

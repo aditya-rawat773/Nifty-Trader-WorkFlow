@@ -414,7 +414,8 @@ def manage_once(dh, cfg, now, replay, verbose=True):
     for t in closed:
         print("PAPER CLOSED " + trade_line(t), flush=True)
         if not replay:
-            N.notify("Paper %s: %s" % (t["reason"], t["name"]), "sold @ %s, P&L %s" % (N.num(t["exit"]), N.money(t["pnl"])), cfg)
+            N.notify("%s: %s" % (exit_title(t), t["name"]), "paper: sold @ %s, P&L %s" % (N.num(t["exit"]), N.money(t["pnl"])),
+                     cfg)
     if verbose and not replay:
         for pos in still:
             q = marks.get(pos["pos_id"]) or {}
@@ -425,6 +426,16 @@ def manage_once(dh, cfg, now, replay, verbose=True):
                     "no target" if pos.get("trail") else "target %s" % N.num(pos["target"]),
                     N.money(((q.get("bid") or q["ltp"]) - pos["entry"]) * pos["qty"])), flush=True)
     return closed, still
+
+
+def exit_title(t):
+    """The exit alert in the sweep day's words (stages.py): BOOK PROFIT or CLOSE TRADE, and why."""
+    if t["reason"] == "stop":
+        return "CLOSE TRADE · SL hit"
+    if t["reason"] == "breakeven":
+        return "CLOSE TRADE · breakeven"
+    why = {"trail": "trailing stop", "target": "target", "time": "15:15"}.get(t["reason"], t["reason"])
+    return ("BOOK PROFIT · " if t["pnl"] > 0 else "CLOSE TRADE · ") + why
 
 
 def stop_reason(pos, state):
