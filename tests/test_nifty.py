@@ -847,6 +847,67 @@ class ReferenceZones(unittest.TestCase):
                          [(z["lo"], z["hi"]) for z in zones])
 
 
+class RetestEntries(unittest.TestCase):
+    def run_entry(self, rows, side="SSL", config=None):
+        import retest
+        candles = ohlc(rows, start="09:30")
+        zone = {"lo": 100, "hi": 105, "side": side, "strength": 2, "tier": "medium", "label": "test"}
+        ctx = {"reference_zones": [zone], "pdc": candles[0]["o"], "datr": 100}
+        events, _ = sw.scan(ctx, candles[:1])
+        return retest.entries(events, candles, 100, config or CFG)
+
+    def test_retest_entry_uses_fresh_candle_in_both_directions(self):
+        rows = [(102, 110, 95, 108), (108, 112, 104, 111)]
+        for side, data, price in [("SSL", rows, 111),
+                                  ("BSL", [(205-o, 205-l, 205-h, 205-c) for o,h,l,c in rows], 94)]:
+            with self.subTest(side=side):
+                waiting = self.run_entry(data[:1], side)[-1]
+                self.assertIn("waiting", waiting["setup"]["none"])
+                entry = self.run_entry(data, side)[-1]
+                self.assertEqual(entry["i"], 1)
+                self.assertEqual(entry["setup"]["entry"], price)
+                self.assertEqual(entry["reclaim_t"], at("09:30"))
+
+    def test_old_rejection_does_not_qualify_a_plain_retest(self):
+        events = self.run_entry([(102, 110, 95, 108), (108, 115, 104, 109)])
+        self.assertIn("waiting", events[-1]["setup"]["none"])
+
+    def test_extreme_break_cancels_even_when_candle_reclaims(self):
+        events = self.run_entry([(102, 110, 95, 108), (108, 115, 94, 114)])
+        self.assertIn("invalidated", events[-1]["setup"]["none"])
+
+    def test_timeout_and_entry_window(self):
+        first = [(102, 110, 95, 108)]
+        no_touch = [(111, 114, 108, 113)] * 3
+        expired = self.run_entry(first + no_touch + [(108, 112, 104, 111)])[-1]
+        self.assertIn("expired", expired["setup"]["none"])
+        closed = self.run_entry(first + [(108, 112, 104, 111)],
+                                config=dict(CFG, no_entries_after="09:40"))[-1]
+        self.assertIn("outside", closed["setup"]["none"])
+
+    def test_future_bars_do_not_change_confirmed_entry(self):
+        rows = [(102, 110, 95, 108), (108, 112, 104, 111)]
+        entry = self.run_entry(rows)[-1]
+        self.assertEqual(entry, self.run_entry(rows + [(111, 140, 80, 100)])[-1])
+
+    def test_read_activates_only_on_retest_close_and_uses_its_timestamp(self):
+        candles = ohlc([(102, 110, 95, 108), (108, 112, 104, 111), (111, 114, 109, 113)], start="09:30")
+        zone = {"lo": 100, "hi": 105, "side": "SSL", "strength": 2, "label": "test"}
+        events, _ = sw.scan({"reference_zones": [zone], "pdc": 108, "datr": 100}, candles[:1])
+        config = dict(CFG, sweep_level_model="structure", sweep_bias="off", sweep_overlap="off",
+                      sweep_pyramid="off", sweep_max_stop=0)
+        base = {"day": D, "prior": fixture_days(), "dh": None, "offline": "fixture", "live": False}
+        with mock.patch.object(liq.S, "scan", return_value=(events, [])):
+            waiting, _ = liq.read(dict(base, today=candles[:1], now=at("09:35")), config)
+            ready, _ = liq.read(dict(base, today=candles[:2], now=at("09:40")), config)
+            later, _ = liq.read(dict(base, today=candles, now=at("09:45")), config)
+        self.assertIsNone(waiting["now"])
+        self.assertEqual(ready["now"]["bar"], "2026-10-22 09:35:00")
+        self.assertEqual(ready["now"]["setup"]["entry"], 111)
+        self.assertIsNone(later["now"])
+        self.assertIn("fresh rejection confirmed on the 09:35 candle", liq.report(ready))
+
+
 class StructureZones(unittest.TestCase):
     def test_prefixes_preserve_levels_and_confirmed_events(self):
         days = fixture_days()

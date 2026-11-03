@@ -113,6 +113,9 @@ def event_out(e, bars, datr, follow=S.outcome):
          "extreme": round(e["ext"], 2), "depth": round(e["depth"], 2), "close": round(e["close"], 2),
          "edge": round(z["lo"] if up else z["hi"], 2)}
     if e["kind"] == "sweep":
+        if e.get("entry_model"):
+            o["entry_model"] = e["entry_model"]
+            o["reclaim_at"] = e["reclaim_t"].strftime("%H:%M")
         o["bars"], o["closes_beyond"] = e["bars"], e["closes_beyond"]
         st = dict(e["setup"])
         if "none" not in st:
@@ -238,6 +241,12 @@ def read(d, cfg):
     reference = model in ("reference", "structure")
     ctx = S.context(prior, day, today, datr, reference_zones=reference and model != "structure", level_model=model)
     events, pending = S.scan(ctx, today) if today else ([], [])
+    entry_model = cfg.get("sweep_entry_model", "retest" if model == "structure" else "reclaim")
+    if entry_model not in ("reclaim", "retest"):
+        raise LiquidityError("sweep_entry_model must be reclaim or retest")
+    if entry_model == "retest":
+        import retest
+        events = retest.entries(events, today, datr, cfg)
     close = today[-1]["c"] if today else ctx["pdc"]
     bsl, ssl = S.pools_at(ctx, today, len(today))
     if not reference and cfg.get("sweep_htf_labels", True):                    # name the higher-timeframe levels inside each pool
@@ -273,7 +282,8 @@ def read(d, cfg):
                 why += "" if ok else "; " + no
             events[k] = dict(e, setup={"none": why}, weak=True)
             continue
-        ok, why = Q.check(e, prior, today, weak_ok) if strong_on else (True, None)
+        confirmation = dict(e, j=e["i"]) if e.get("entry_model") == "retest" else e
+        ok, why = Q.check(confirmation, prior, today, weak_ok) if strong_on else (True, None)
         if bias_on:                                           # with the 15m trend
             b = B.at(prior, today, e["i"])
             if not B.allows(b, e["setup"]["dir"]):
@@ -316,6 +326,7 @@ def read(d, cfg):
          "bias": {"on": bias_on, "trend": cur["trend"], "kind": cur["kind"], "t": N.stamp(cur["t"]) if cur["t"] else None,
                   "level": cur["level"], "text": B.text(cur)}}
     o["level_model"] = model
+    o["entry_model"] = entry_model
     if reference:
         o["reference_zones"] = ctx["reference_zones"]
     if model == "structure":
@@ -341,7 +352,8 @@ def read(d, cfg):
                                           today[-1]["t"] + STEP * (x["deadline_i"] - len(today) + 1)).strftime("%H:%M")})
     o["add_now"] = attach_adds(o, today, ctx, cfg, follow) if cfg.get("sweep_pyramid", "level") == "level" else None
     live_setups = [e for e in o["events"] if e["kind"] == "sweep" and "none" not in e["setup"]
-                   and e["setup"]["result"]["why"] == "open" and e["i"] >= len(today) - ACTIVE_BARS]
+                   and e["setup"]["result"]["why"] == "open"
+                   and e["i"] >= len(today) - (1 if entry_model == "retest" else ACTIVE_BARS)]
     if live_setups:
         e = live_setups[-1]
         st = e["setup"]
@@ -409,6 +421,10 @@ def report(o):
         how = ("the %s bar traded %s pts beyond it and %s" % (e["at"], N.num(e["depth"], 1), back) if e["bars"] == 1 else
                "the %s bar traded beyond it (%s pts at most), the %s bar %s, %d bar%s later" % (
                    e["pierced_at"], N.num(e["depth"], 1), e["at"], back, e["bars"] - 1, "" if e["bars"] == 2 else "s"))
+        if e.get("entry_model") == "retest":
+            how = "reclaimed on the %s candle; pullback retest entry model" % e["reclaim_at"]
+            if "none" not in e["setup"]:
+                how += "; fresh rejection confirmed on the %s candle" % e["at"]
         L.append("  %s  %s SWEEP of %s (%s): %s" % (e["at"], what.upper(), rng, lab, how))
         st = e["setup"]
         if "none" in st:
