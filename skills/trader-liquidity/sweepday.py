@@ -105,15 +105,17 @@ def settle_paper(cfg):
     return out
 
 
-def end_of_day(cfg, o, day, replay=False, picture=True, notify=False):
+def end_of_day(cfg, o, day, replay=False, picture=True, notify=False, recap=None):
     """The summary file, a picture of the session, one notification (a replay only logs, unless notify)."""
     os.makedirs(N.path("sweepday"), exist_ok=True)
     sweeps = [e for e in o["events"] if e["kind"] == "sweep"]
     taken = [e for e in o["events"] if e["kind"] == "accepted"]
     led = N.load_ledger(cfg, replay)
     trades = [t for t in led["trades"] if (t.get("entry_time") or "")[:10] == day.isoformat()]
-    L_ = ["# Sweep day %s%s" % (day.isoformat(), " (replay)" if replay else ""), "", L.report(o), "",
-          "## Paper trades today", ""]
+    L_ = ["# Sweep day %s%s" % (day.isoformat(), " (replay)" if replay else ""), "", L.report(o), ""]
+    if recap:
+        L_ += ["## Alerts by number", "", recap, ""]
+    L_ += ["## Paper trades today", ""]
     L_ += ["- %s %s x%d: %s -> %s, %s, %s" % (t["entry_time"][11:16], t["name"], t["lots"], N.num(t["entry"]),
                                              N.num(t["exit"]), t["reason"], N.money(t["pnl"])) for t in trades] or ["- none"]
     pic = None
@@ -130,6 +132,8 @@ def end_of_day(cfg, o, day, replay=False, picture=True, notify=False):
     pnl = sum(t["pnl"] for t in trades)
     msg = "%d sweeps (%d with a setup), %d held breaks; %d paper trades, %s" % (
         len(sweeps), sum(1 for e in sweeps if "none" not in e["setup"]), len(taken), len(trades), N.money(pnl))
+    if recap:
+        msg += ". " + recap
     if not replay:
         N.notify("NIFTY sweep day done", msg, cfg, photo=pic)      # Telegram gets the session picture too
     elif notify:
@@ -228,7 +232,7 @@ def replay_day(cfg, day, start, words, draw=True, notify=False):
     tag = "BACKTEST %s" % day.strftime("%d %b")
     if notify:
         N.notify("%s · started" % tag, "Replaying the %s session bar by bar. Every alert titled BACKTEST is a "
-                 "replay, not live; trades go on the replay ledger only." % day.strftime("%a %d %b %Y"), cfg)
+                 "replay, not live; trades go on the replay ledger only. %s" % (day.strftime("%a %d %b %Y"), ST.LEGEND), cfg)
     for b in hist[day]:
         now = b["t"] + STEP
         if now <= t0:
@@ -256,7 +260,7 @@ def replay_day(cfg, day, start, words, draw=True, notify=False):
         log("the %s bar closed %s" % (b["t"].strftime("%H:%M"), N.num(o["close"])))
     if N.load_ledger(cfg, True)["positions"]:
         chain("paper", "manage", "--now", N.stamp(datetime.datetime.combine(day, N.CLOSE)))
-    end_of_day(cfg, o, day, replay=True, picture=draw, notify=notify)
+    end_of_day(cfg, o, day, replay=True, picture=draw, notify=notify, recap=stg.recap())
 
 
 def replay(a):
@@ -302,6 +306,7 @@ def _day(a):
     stg = ST.Stages()
     catch_up = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP   # started late: a restart, or the Mac woke
     log("sweep day started; watching until %s IST" % until.strftime("%H:%M"))
+    N.notify("NIFTY sweep day started", ST.LEGEND, cfg)
     while True:
         now = N.now_ist()
         if now.time() >= until:
@@ -355,7 +360,7 @@ def _day(a):
                     stg.seed(o)                                  # what already happened is not alerted again
                     catch_up = False
                 alerts = stg.step(o, ST.taken_bars(N.load_ledger(cfg)))
-                cancelled = any(t == "PLAN CANCELLED" for t, _ in alerts)
+                cancelled = any("CANCELLED" in t for t, _ in alerts)
                 for title, msg, ring in L.new_events(o, seen):
                     log("    %s: %s" % (title, msg))
                     if ring and "break held" in title and not cancelled:  # a strong pool's held break, not already
@@ -380,7 +385,7 @@ def _day(a):
         settle_paper(cfg)
         if tv_state()[0]:
             L.draw_quietly(o, cfg)
-        end_of_day(cfg, o, now.date())
+        end_of_day(cfg, o, now.date(), recap=stg.recap())
     except Exception as e:
         once.bad("eod", "NIFTY sweep day: end of day failed", "%s: %s" % (type(e).__name__, e))
         if last_o:

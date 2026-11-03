@@ -1408,8 +1408,8 @@ def notify(title, message, cfg=None, photo=None):
 
 # ------------------------------------------------------------------ Telegram (your own bot, one chat)
 
-TG_MARK = (("BUY NOW", "🟢"), ("SELL NOW", "🔴"), ("PLANNING", "🟡"), ("PLAN CANCELLED", "⚪️"), ("PLAN CHANGED", "🔄"),
-           ("ADD NOW", "➕"), ("MOVE SL", "🛡"), ("BOOK PROFIT", "💰"), ("CLOSE TRADE", "🛑"))
+TG_MARK = (("CANCELLED", "⚪️"), ("CHANGED", "🔄"), ("BUY NOW", "🟢"), ("SELL NOW", "🔴"), ("ADD NOW", "➕"),
+           ("MOVE SL", "🛡"), ("BOOK PROFIT", "💰"), ("CLOSE", "🛑"), ("PLAN", "🟡"))   # first match wins
 
 
 def telegram_creds():

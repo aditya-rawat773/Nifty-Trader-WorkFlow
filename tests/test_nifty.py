@@ -1611,32 +1611,35 @@ class Stages(unittest.TestCase):
         s = stg.Stages()
         self.assertEqual(self.titles(s, read_o(pending=[pend("BSL", "10:00", 23100), pend("BSL", "10:00", 23200),
                                                         pend("SSL", "10:05", 22900)])),
-                         ["PLANNING SHORT ENTRY", "PLANNING SHORT ENTRY", "PLANNING LONG ENTRY"])   # two pools, one bar
+                         ["PLAN #1 · SHORT · watch, don't buy yet", "PLAN #2 · SHORT · watch, don't buy yet",
+                          "PLAN #3 · LONG · watch, don't buy yet"])                       # two pools, one bar
         self.assertEqual(self.titles(s, read_o(pending=[pend("BSL", "10:00", 23104), pend("BSL", "10:00", 23200),
                                                         pend("SSL", "10:05", 22900)])), [])   # re-clustered: same plan
         held = dict(ev_sweep("10:30", "BSL", {}, "10:00", 23100), kind="accepted")
         no = ev_sweep("10:10", "SSL", {"none": "stop 52 pts away, over the 40-pt limit"}, "10:05", 22900)
         out = s.step(read_o(events=[held, no], pending=[pend("BSL", "10:00", 23200)]), set())
-        self.assertEqual([t for t, _ in out], ["PLAN CANCELLED", "PLAN CANCELLED"])
+        self.assertEqual([t for t, _ in out], ["PLAN #1 CANCELLED · don't buy", "PLAN #3 CANCELLED · don't buy"])
         self.assertIn("the break held", out[0][1])
         self.assertIn("stop 52 pts away", out[1][1])
         out = s.step(read_o(events=[held, no]), set())                         # 23,200 left the WATCH list
-        self.assertEqual(out[0][0], "PLAN CANCELLED")
+        self.assertEqual(out[0][0], "PLAN #2 CANCELLED · don't buy")
         self.assertIn("went too far", out[0][1])
+        self.assertEqual(s.recap(), "Trades: none. Plans cancelled: #1, #2, #3.")
         self.assertEqual(self.titles(s, read_o(events=[held, no])), [])
 
     def test_a_setup_from_buy_now_to_book_profit(self):
         s = stg.Stages()
         s.step(read_o(pending=[pend("SSL", "09:30", 23000)]), set())
         e = ev_sweep("09:35", "SSL", st_open(), "09:30")
-        self.assertEqual(self.titles(s, read_o(events=[e])), ["BUY NOW · long NIFTY"])   # no cancel: it became a setup
+        self.assertEqual(self.titles(s, read_o(events=[e])), ["TRADE #1 · BUY NOW · long NIFTY (buy CE)"])  # plan #1's
         add = {"n": 1, "max": 2, "at": "09:55", "price": 23040.0, "levels": ["PDC 23,035"]}
         e = ev_sweep("09:35", "SSL", st_open(armed=True, adds=[add]), "09:30")
-        self.assertEqual(self.titles(s, read_o(events=[e])), ["MOVE SL TO BREAKEVEN", "ADD NOW · +1 lot CE"])
+        self.assertEqual(self.titles(s, read_o(events=[e])), ["TRADE #1 · MOVE SL TO BREAKEVEN", "TRADE #1 · ADD NOW · +1 lot CE"])
         e = ev_sweep("09:35", "SSL", st_open(why="trail", R=3.5, armed=True, adds=[add]), "09:30")
         out = s.step(read_o(events=[e]), set())
-        self.assertEqual([t for t, _ in out], ["BOOK PROFIT · trailing stop"])
+        self.assertEqual([t for t, _ in out], ["TRADE #1 · BOOK PROFIT · trailing stop"])
         self.assertIn("+3.5R", out[0][1])
+        self.assertEqual(s.recap(), "Trades: #1 long 09:35 → trailing stop +3.5R. Plans cancelled: none.")
         self.assertEqual(self.titles(s, read_o(events=[e])), [])
 
     def test_sell_now_says_buy_the_pe_and_stops_say_sl_hit(self):
@@ -1644,10 +1647,10 @@ class Stages(unittest.TestCase):
         e = ev_sweep("10:25", "BSL", st_open("short"))
         now = {"bar": e["bar"], "side": "BSL", "contract": {"name": "NIFTY 09 NOV 23700 PE", "ask": 120.5}}
         out = s.step(read_o(events=[e], now=now), set())
-        self.assertEqual(out[0][0], "SELL NOW · short NIFTY")
+        self.assertEqual(out[0][0], "TRADE #1 · SELL NOW · short NIFTY (buy PE)")
         self.assertTrue(out[0][1].startswith("BUY the NIFTY 09 NOV 23700 PE @ 120.50."), out[0][1])
         e = ev_sweep("10:25", "BSL", st_open("short", why="stop", R=-1.0))
-        self.assertEqual(self.titles(s, read_o(events=[e])), ["CLOSE TRADE · SL hit"])
+        self.assertEqual(self.titles(s, read_o(events=[e])), ["TRADE #1 · CLOSE · SL hit"])
 
     def test_a_paper_trade_leaves_the_exit_to_the_broker(self):
         s = stg.Stages()
@@ -1666,7 +1669,7 @@ class Stages(unittest.TestCase):
         s.step(read_o(events=[ev_sweep("10:00", "BSL", st_open("short"))]), set())
         out = s.step(read_o(events=[ev_sweep("10:00", "BSL", {"none": "replaced by the stronger 10:10 setup (pool 3)"}),
                                     ev_sweep("10:10", "BSL", st_open("short"))]), set())
-        self.assertEqual([t for t, _ in out], ["PLAN CHANGED", "SELL NOW · short NIFTY"])
+        self.assertEqual([t for t, _ in out], ["TRADE #1 CHANGED · off", "TRADE #2 · SELL NOW · short NIFTY (buy PE)"])
         self.assertIn("replaced by the stronger 10:10 setup", out[0][1])
 
     def test_a_late_start_alerts_only_what_is_still_live(self):
@@ -1677,9 +1680,11 @@ class Stages(unittest.TestCase):
                    now={"bar": live["bar"], "side": "SSL"})
         s = stg.Stages()
         s.seed(o)
-        self.assertEqual(self.titles(s, o), ["PLANNING SHORT ENTRY", "BUY NOW · long NIFTY"])
+        self.assertEqual(self.titles(s, o), ["PLAN #3 · SHORT · watch, don't buy yet",
+                                             "TRADE #4 · BUY NOW · long NIFTY (buy CE)"])
         armed = ev_sweep("10:20", "BSL", st_open("short", why="trail", R=1.8, armed=True))
-        self.assertEqual(self.titles(s, read_o(events=[done, armed, live])), ["PLAN CANCELLED", "BOOK PROFIT · trailing stop"])
+        self.assertEqual(self.titles(s, read_o(events=[done, armed, live])),
+                         ["PLAN #3 CANCELLED · don't buy", "TRADE #2 · BOOK PROFIT · trailing stop"])
 
     def test_19_oct_bar_by_bar_and_a_replay_never_notifies(self):
         days = fixture_days()
@@ -1693,9 +1698,9 @@ class Stages(unittest.TestCase):
                           "live": False}, CFG)[0]
             got += [t for t, _ in s.step(o, set())]
         self.assertEqual(len(got), len(set((t, i) for i, t in enumerate(got))))
-        self.assertIn("BUY NOW · long NIFTY", got)                            # the 09:15 long (see the bias test)
-        self.assertEqual(sum(t.startswith(("BOOK PROFIT", "CLOSE TRADE")) for t in got),
-                         sum(t.startswith(("BUY NOW", "SELL NOW")) for t in got) - sum(t == "PLAN CHANGED" for t in got))
+        self.assertIn("TRADE #2 · BUY NOW · long NIFTY (buy CE)", got)
+        self.assertEqual(sum(("BOOK PROFIT" in t or "· CLOSE ·" in t) for t in got),
+                         sum(("BUY NOW" in t or "SELL NOW" in t) for t in got) - sum("CHANGED" in t for t in got))
         sd = load("trader-liquidity", "sweepday")
         rang, logged = [], []
         with mock.patch.object(sd.L, "cached_history", return_value=days), \
@@ -1706,7 +1711,7 @@ class Stages(unittest.TestCase):
                 mock.patch.object(sd.N, "notify", side_effect=lambda *a, **k: rang.append(a)):
             sd.replay_day(CFG, d, datetime.time(9, 0), "test", draw=False)
         self.assertEqual(rang, [])
-        self.assertTrue(any(l.startswith("STAGE BUY NOW") for l in logged), logged[:20])
+        self.assertTrue(any(l.startswith("STAGE TRADE #2 · BUY NOW") for l in logged), logged[:20])
         rang = []                                                            # replay --notify: one by one, like live
         with mock.patch.object(sd.L, "cached_history", return_value=days), \
                 mock.patch.object(sd, "token_state", return_value=(True, "ok")), \
@@ -1720,7 +1725,8 @@ class Stages(unittest.TestCase):
         self.assertEqual(rang[0], "BACKTEST 19 Oct · started")
         self.assertEqual(rang[-1], "BACKTEST 19 Oct · day done")
         self.assertTrue(all(t.startswith("BACKTEST 19 Oct") for t in rang), rang)
-        self.assertTrue(any(re.match(r"^BACKTEST 19 Oct \d\d:\d\d · BUY NOW · long NIFTY$", t) for t in rang), rang)
+        self.assertTrue(any(re.match(r"^BACKTEST 19 Oct \d\d:\d\d · TRADE #2 · BUY NOW · long NIFTY \(buy CE\)$", t)
+                            for t in rang), rang)
 
 
 class Telegram(unittest.TestCase):
@@ -1740,7 +1746,10 @@ class Telegram(unittest.TestCase):
         self.assertEqual((m, f["chat_id"], f["parse_mode"]), ("sendMessage", 42, "HTML"))
         self.assertEqual(f["text"], "🔴 <b>SELL NOW · short NIFTY</b>\nBUY the PE &lt;now&gt; &amp; go")
         self.assertEqual((calls[1][0], calls[1][2]), ("sendPhoto", __file__))
-        self.assertTrue(N.telegram_text("BACKTEST 16 Oct 09:40 · BUY NOW · long NIFTY", "x").startswith("🧪🟢 <b>BACKTEST"))
+        self.assertTrue(N.telegram_text("BACKTEST 16 Oct 09:40 · TRADE #2 · BUY NOW · long NIFTY", "x").startswith("🧪🟢 <b>"))
+        self.assertTrue(N.telegram_text("PLAN #3 CANCELLED · don't buy", "x").startswith("⚪️"))
+        self.assertTrue(N.telegram_text("PLAN #3 · LONG · watch, don't buy yet", "x").startswith("🟡"))
+        self.assertTrue(N.telegram_text("TRADE #2 · CLOSE · SL hit", "x").startswith("🛑"))
         with mock.patch.object(N, "_tg", side_effect=N.NiftyError("Telegram sendMessage: HTTP 401 Unauthorized")):
             self.assertFalse(N.telegram("BUY NOW", "x", creds=self.C))      # logged, not raised
         err = urllib.error.HTTPError("https://api.telegram.org/bot123:SECRET/sendMessage", 401, "no", {}, None)
