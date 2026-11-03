@@ -10,6 +10,7 @@ tests/fixtures/dhan (real Oct 19 and Oct 22 2026 sessions) and state goes to a t
 import atexit
 import datetime
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,6 +29,7 @@ atexit.register(shutil.rmtree, HOME, True)
 os.environ["NIFTY_TRADER_HOME"] = HOME
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 os.environ["DHAN_FIXTURES"] = FIX
+os.environ["TELEGRAM_CREDENTIALS"] = os.path.join(HOME, "no-telegram.json")   # tests never message your chat
 os.environ.pop("DHAN_RECORD", None)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import niftyopt as N  # noqa: E402
@@ -1703,6 +1706,52 @@ class Stages(unittest.TestCase):
             sd.replay_day(CFG, d, datetime.time(9, 0), "test", draw=False)
         self.assertEqual(rang, [])
         self.assertTrue(any(l.startswith("STAGE BUY NOW") for l in logged), logged[:20])
+
+
+class Telegram(unittest.TestCase):
+    """Alerts to the user's own Telegram bot: never in tests, never raises, the token never in an error."""
+    C = {"bot_token": "123:SECRET", "chat_id": 42}
+
+    def test_off_in_tests_and_fixtures(self):
+        self.assertIsNone(N.telegram_creds())
+        self.assertFalse(N.telegram("BUY NOW · long NIFTY", "x"))
+
+    def test_text_photo_and_failures(self):
+        calls = []
+        with mock.patch.object(N, "_tg", side_effect=lambda c, m, f, photo=None, timeout=10: calls.append((m, f, photo))):
+            self.assertTrue(N.telegram("SELL NOW · short NIFTY", "BUY the PE <now> & go", creds=self.C))
+            self.assertTrue(N.telegram("NIFTY sweep day done", "x", photo=__file__, creds=self.C))
+        m, f, _ = calls[0]
+        self.assertEqual((m, f["chat_id"], f["parse_mode"]), ("sendMessage", 42, "HTML"))
+        self.assertEqual(f["text"], "🔴 <b>SELL NOW · short NIFTY</b>\nBUY the PE &lt;now&gt; &amp; go")
+        self.assertEqual((calls[1][0], calls[1][2]), ("sendPhoto", __file__))
+        with mock.patch.object(N, "_tg", side_effect=N.NiftyError("Telegram sendMessage: HTTP 401 Unauthorized")):
+            self.assertFalse(N.telegram("BUY NOW", "x", creds=self.C))      # logged, not raised
+        err = urllib.error.HTTPError("https://api.telegram.org/bot123:SECRET/sendMessage", 401, "no", {}, None)
+        with mock.patch.object(N.urllib.request, "urlopen", side_effect=err):
+            with self.assertRaises(N.NiftyError) as e:
+                N._tg(self.C, "sendMessage", {"chat_id": 42, "text": "x"})
+        self.assertNotIn("SECRET", str(e.exception))
+
+    def test_notify_sends_unless_turned_off(self):
+        with mock.patch.object(N, "telegram") as t, mock.patch.object(N.sys, "platform", "linux"):
+            N.notify("BOOK PROFIT · trailing stop", "+3.5R", dict(CFG))
+            N.notify("x", "y", dict(CFG, notify_telegram=False))
+        self.assertEqual(t.call_args_list, [mock.call("BOOK PROFIT · trailing stop", "+3.5R", None)])
+
+    def test_setup_finds_the_chat_and_saves_privately(self):
+        path = os.path.join(HOME, "tg", "credentials.json")
+        answers = {"getMe": {"username": "flying_bull_bot"},
+                   "getUpdates": [{"message": {"chat": {"id": 777, "type": "private", "first_name": "A"}}}]}
+        with mock.patch.object(N, "TG_FILE", path), mock.patch.object(N.getpass, "getpass", return_value="9:TOKEN"), \
+                mock.patch.object(N, "_tg", side_effect=lambda c, m, f, photo=None, timeout=10: answers.get(m, {})), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            N.main(["telegram", "--set"])
+        with open(path) as f:
+            saved = json.load(f)
+        self.assertEqual((saved["bot_token"], saved["chat_id"], saved["bot_username"]), ("9:TOKEN", 777, "flying_bull_bot"))
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertNotIn("9:TOKEN", out.getvalue())
 
 
 class Pipeline(unittest.TestCase):

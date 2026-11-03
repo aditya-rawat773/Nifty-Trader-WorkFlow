@@ -131,7 +131,7 @@ def end_of_day(cfg, o, day, replay=False, picture=True):
     msg = "%d sweeps (%d with a setup), %d held breaks; %d paper trades, %s" % (
         len(sweeps), sum(1 for e in sweeps if "none" not in e["setup"]), len(taken), len(trades), N.money(pnl))
     if not replay:
-        N.notify("NIFTY sweep day done", msg, cfg)
+        N.notify("NIFTY sweep day done", msg, cfg, photo=pic)      # Telegram gets the session picture too
     log("end of day: %s; summary %s" % (msg, path))
     return path
 
