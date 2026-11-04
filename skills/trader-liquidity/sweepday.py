@@ -186,12 +186,15 @@ def research_messages(screen):
         long = side == "CE"
         title = f"Trade {plan['trade_number']} · QUANT WATCH · {'LONG' if long else 'SHORT'} ({side})"
         deadline = N.now_ist(plan["deadline"])
+        first_close = N.now_ist(plan.get("valid_from", stamp))
+        validity = (f"Valid · {first_close:%H:%M}–{deadline:%H:%M} IST" if through < first_close
+                    else f"Valid through · {deadline:%H:%M} IST")
         text = "\n".join((
             f"NIFTY 50 · {session} · {through:%H:%M} IST · 5-minute spot",
             "",
             f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}",
             f"Invalidation · {'Low below' if long else 'High above'} {N.num(plan['invalidation'])}",
-            f"Valid through · {deadline:%H:%M} IST",
+            validity,
             f"Swept level · {N.num(plan['pool'])}",
         ))
         yield title, text, "planning", side
@@ -225,6 +228,7 @@ def research_messages(screen):
                 "confirmation_expired": ("EXPIRED", "No confirming close by the deadline"),
                 "opposing_candidate": ("INVALIDATED", "An opposing sweep appeared"),
                 "duplicate_confirmation": ("SUPERSEDED", "Another watch confirmed on this candle"),
+                "before_confirmation_window": ("CLOSED", "The trigger was crossed before the confirmation window opened"),
             }[reason]
         title = f"Trade {watch['trade_number']} · QUANT {status} ({side})"
         yield title, f"{session} · {through:%H:%M} IST · {detail}.", "closed", side

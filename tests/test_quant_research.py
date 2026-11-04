@@ -325,6 +325,35 @@ class Experiment(unittest.TestCase):
             self.assertEqual([c["confirmed_at"] for c in after["confirmations"]],
                              [rows[7].end.isoformat()] if qualifying == 7 else [])
 
+    def test_intraday_confirmation_window_is_inclusive_and_caps_watches(self):
+        previous_day = DAY - timedelta(days=1)
+        previous = Session(previous_day, OPEN - timedelta(days=1), SESSION.closes - timedelta(days=1))
+        prior = tuple(Bar(at, 102, 110, 100, 102) for at in previous.starts())
+        data = replace(fixture(), sessions=(previous, SESSION, FUTURE), spot={previous_day: prior})
+        for swept, crosses, expected in ((0, 1, None), (0, 2, "09:30"), (67, 68, "15:00"),
+                                          (67, 69, None), (68, 69, None)):
+            with self.subTest(swept=swept, crosses=crosses):
+                rows = [bar(i, 103, 100, 102) for i in range(75)]
+                rows[swept] = bar(swept, 103, 98, 101)
+                rows[crosses] = bar(crosses, 106, 101, 105)
+                raw = [b.as_ta() for b in rows]
+                live = IntradayScreen(data, DAY)
+                plan = live.update(rows[swept].end, raw)
+                if swept == 68:
+                    self.assertFalse(plan["pending"])
+                else:
+                    [watch] = plan["pending"]
+                    self.assertEqual(watch["valid_from"][11:16], "09:30")
+                    if swept == 67:
+                        self.assertEqual(watch["deadline"][11:16], "15:00")
+                cutoff = live.update(rows[68].end, raw)
+                end = live.update(SESSION.closes, raw)
+                self.assertEqual([c["known"] for c in end["confirmations"]], [expected] if expected else [])
+                self.assertEqual(end["closed_watches"], cutoff["closed_watches"])
+                if swept == 67 and crosses == 69:
+                    [expired] = cutoff["closed_watches"]
+                    self.assertEqual((expired["closed_at"][11:16], expired["reason"]), ("15:00", "confirmation_expired"))
+
     def test_walk_forward_boundaries(self):
         windows, holdout = folds(date(2024, 11, 4), DAY)
         self.assertEqual(len(windows), 3)

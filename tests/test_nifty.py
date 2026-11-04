@@ -1540,6 +1540,7 @@ class Liquidity(unittest.TestCase):
         sd = load("trader-liquidity", "sweepday")
         chart = sd.TV
         plan = {"side": "CE", "sweep_known_at": at("10:20").isoformat(), "deadline": at("10:50").isoformat(),
+                "valid_from": at("09:30").isoformat(),
                 "trigger": 22720, "invalidation": 22703, "pool": 22710, "trade_number": 1}
         confirmed = dict(plan, known="10:25", confirmed_at=at("10:25").isoformat(), price=22726.10,
                          stop=22702, variants=["LS-001", "LS-003"])
