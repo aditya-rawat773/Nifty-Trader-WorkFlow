@@ -308,11 +308,11 @@ def remove():
         return _finish(ev, None)
 
 
-def snapshot(day, out):
+def snapshot(day, out, through="15:25"):
     """A picture of session `day` (date), rendered by TradingView; the visible range is restored after."""
     with lock():
         ev = bridge({"action": "snapshot", "out": out, "from": ts(day.isoformat(), "09:15"),
-                     "to": ts(day.isoformat(), "15:25")}, timeout=60)
+                     "to": ts(day.isoformat(), through)}, timeout=60)
     last = ev[-1]
     if "snapshot" not in last:
         raise TVError("TradingView snapshot: %s" % (last.get("error") or last.get("stop")))

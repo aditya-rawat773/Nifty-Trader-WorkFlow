@@ -48,7 +48,7 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
   |---|---|
   | PLANNING LONG / SHORT ENTRY | a pool is pierced and its sweep could still give a setup (a WATCH box): the close that would confirm, by when, the option and the rough stop |
   | PLAN CANCELLED | that pierce ended without a setup: the break held, the sweep gave none (with the reason), or it went too far for the stop |
-  | BUY CE ABOVE / BUY PE BELOW | a sweep confirmed. Use the marked NIFTY spot level for a conditional entry |
+  | BUY CE ABOVE / BUY PE BELOW | a sweep confirmed. Use the marked NIFTY spot level for a conditional entry. Telegram includes the TradingView screenshot when capture succeeds |
   | ADD NOW · +1 lot | a level-cross add to the open setup |
   | MOVE SL TO BREAKEVEN | the setup reached +1R |
   | PLAN CHANGED | an announced setup was replaced by a stronger one |

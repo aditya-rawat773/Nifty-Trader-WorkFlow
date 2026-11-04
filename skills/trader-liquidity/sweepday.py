@@ -9,7 +9,7 @@
 
 What it does on its own: draws the liquidity map on the TradingView "Claude " layout, redraws it
 after every closed 5-minute bar (sweeps, held breaks, paper positions), notifies each trade stage
-(stages.py: PLANNING LONG / SHORT ENTRY, PLAN CANCELLED, BUY NOW / SELL NOW, ADD NOW, MOVE SL TO
+(stages.py: PLANNING LONG / SHORT ENTRY, PLAN CANCELLED, BUY CE ABOVE / BUY PE BELOW, ADD NOW, MOVE SL TO
 BREAKEVEN, BOOK PROFIT, CLOSE TRADE), settles open PAPER positions at their stop, target or flat-by (it never opens one), and
 writes an end-of-day summary with a picture of the session. Taking a trade stays in Claude,
 after your yes (/trader-sweep-day). Never a real order.
@@ -103,6 +103,28 @@ def settle_paper(cfg):
     for line in out.splitlines():
         log("broker: " + line)
     return out
+
+
+def notify_stage_alerts(cfg, o, alerts, tv_ok, replay=False):
+    confirmation_titles = ("BUY CE ABOVE", "BUY PE BELOW")
+    photo = None
+    for title, msg in alerts:
+        log(">>> %s: %s" % (title, msg))
+        if title not in confirmation_titles:
+            N.notify(title, msg, cfg)
+            continue
+        if photo is None and tv_ok and cfg.get("notify_telegram", True):
+            try:
+                drawn = L.draw_quietly(o, cfg, replay)
+                if drawn and drawn.get("drawn"):
+                    day = datetime.date.fromisoformat(o["session"])
+                    bar = datetime.datetime.fromisoformat(o["last_bar"])
+                    out = N.path("charts/confirmation-%s.png" % bar.strftime("%Y%m%d-%H%M"))
+                    os.makedirs(os.path.dirname(out), exist_ok=True)
+                    photo = TV.snapshot(day, out, through=bar.strftime("%H:%M"))
+            except (N.NiftyError, OSError) as e:
+                log("confirmation snapshot failed: %s" % e)
+        N.notify(title, msg, cfg, photo=photo)
 
 
 def end_of_day(cfg, o, day, replay=False, picture=True):
@@ -349,9 +371,7 @@ def _day(a):
                     log("    %s: %s" % (title, msg))
                     if ring and "break held" in title and not cancelled:  # a strong pool's held break, not already
                         N.notify(title, msg, cfg)                         # told as a cancelled plan
-                for title, msg in alerts:
-                    log(">>> %s: %s" % (title, msg))
-                    N.notify(title, msg, cfg)
+                notify_stage_alerts(cfg, o, alerts, tv_ok)
                 settle_paper(cfg)
                 if tv_ok:
                     r = L.draw_quietly(o, cfg)

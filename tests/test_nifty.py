@@ -1095,6 +1095,13 @@ class Liquidity(unittest.TestCase):
         dd = {"day": d, "now": at(hhmm, d), "prior": prior, "today": today, "dh": None, "offline": "test", "live": False}
         return liq.read(dd, cfg or CFG)[0], dd
 
+    def test_replay_confirmation_names_the_option_without_a_quote(self):
+        o, _ = self.read_1019("09:27")
+        alert, = [(title, msg) for title, msg in stg.Stages().step(o) if title == "BUY PE BELOW"]
+        self.assertIn("Buy PE below NIFTY 23,106.55.", alert[1])
+        self.assertIn("Option NIFTY 27 OCT 23100 PE.", alert[1])  # 19 Oct expiry rolls forward
+        self.assertNotIn("quoted ask", alert[1])
+
     def test_bias_hides_setups_against_the_15m_trend(self):
         """19 Oct: the 15m trend is up (CHoCH on Fri's 15:15 candle), so the 09:20 PDH sweep's short is hidden."""
         on = dict(CFG, sweep_bias="15m")
@@ -1504,6 +1511,28 @@ class Liquidity(unittest.TestCase):
         self.assertIn("token --set", why)
         with mock.patch.object(sd.N, "now_ist", return_value=datetime.datetime(2026, 10, 18, 9, 0)):   # a Sunday
             self.assertEqual(sd.run(mock.Mock(until="15:30", every=60)), 0)
+
+    def test_confirmation_alert_attaches_fresh_chart_and_falls_back_to_text(self):
+        sd = load("trader-liquidity", "sweepday")
+        o = {"session": "2026-10-28", "last_bar": "2026-10-28 10:20:00"}
+        alerts = [("PLAN CANCELLED", "cancelled"), ("BUY CE ABOVE", "buy CE above"),
+                  ("BUY PE BELOW", "buy PE below")]
+        out = N.path("charts/confirmation-20261028-1020.png")
+        with mock.patch.object(sd.L, "draw_quietly", return_value={"drawn": True}) as draw, \
+                mock.patch.object(sd.TV, "snapshot", return_value=out) as snapshot, \
+                mock.patch.object(sd.N, "notify") as notify:
+            sd.notify_stage_alerts(CFG, o, alerts, tv_ok=True)
+            draw.assert_called_once_with(o, CFG, False)
+            snapshot.assert_called_once_with(datetime.date(2026, 10, 28), out, through="10:20")
+            self.assertEqual(notify.call_args_list, [
+                mock.call(*alerts[0], CFG),
+                mock.call(*alerts[1], CFG, photo=out),
+                mock.call(*alerts[2], CFG, photo=out),
+            ])
+            snapshot.side_effect = N.NiftyError("screenshot failed")
+            notify.reset_mock()
+            sd.notify_stage_alerts(CFG, o, alerts[1:2], tv_ok=True)
+            notify.assert_called_once_with(*alerts[1], CFG, photo=None)
 
     def test_replay_expiry_and_fixed_strike_bars(self):
         self.assertEqual(N.replay_expiry(datetime.date(2026, 10, 22)), (datetime.date(2026, 10, 27), 1))

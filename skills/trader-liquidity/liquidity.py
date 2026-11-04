@@ -343,6 +343,9 @@ def read(d, cfg):
                 lot = N.lot_size(cfg, d["dh"])
                 now["rupees_risk_per_lot"] = round(abs(c["delta"]) * st["risk"] * lot, 2)
                 now["lot"] = lot
+        elif not d["live"]:
+            expiry, _, strike = replay_option(cfg, day, st["option"], st["entry"])
+            now["contract"] = {"name": N.contract_name(expiry, strike, st["option"]), "ask": None, "delta": None}
         o["now"] = now
     return o, {"ctx": ctx, "today": today, "events": events}
 
@@ -715,15 +718,19 @@ def cmd_entry(cfg):
     return make_entry(d, o, cfg, now, False)
 
 
+def replay_option(cfg, day, side, spot):
+    expiry, code = N.replay_expiry(day, cfg["roll_on_expiry_day"])
+    return expiry, code, N.pick_strike(spot, side, cfg["strike"])
+
+
 def replay_contract(dh, cfg, sig, E):
     """The contract a past entry would have bought, priced at its 5-min close at the sweep bar: from the
     live chain while that expiry is still listed, else from Dhan's expired-options data."""
     day = sig["bar"].date()
-    exp, code = N.replay_expiry(day, cfg["roll_on_expiry_day"])
+    side = sig["side"]
+    exp, code, strike = replay_option(cfg, day, side, sig["spot"])
     if exp in N.expiries(dh):
         return E.price_contract(dh, cfg, sig, sig["time"], True, cfg["strike"])
-    side = sig["side"]
-    strike = N.pick_strike(sig["spot"], side, cfg["strike"])
     at = [b for b in N.rolling_strike_bars(dh, side, strike, day, code) if b["t"] == sig["bar"]]
     if not at:
         raise LiquidityError("no expired-option bar for %s at %s" % (N.contract_name(exp, strike, side), N.clock(sig["bar"])))
