@@ -59,21 +59,43 @@ def pick(zones):
     return [z for z in zones if abs(z["dist_atr"]) <= 1.0 and (z["tier"] != "weak" or abs(z["dist_atr"]) <= 0.35)][:4]
 
 
+def research_level_shapes(setup, until, confirmed=False):
+    side = setup["side"]
+    direction = "above" if side == "CE" else "below"
+    start = stamp_ts(setup["sweep_known_at"])
+    end = max(start + 300, stamp_ts(until))
+    trigger_label = "Confirmed" if confirmed else "Planning"
+    adverse_label = "Structure stop reference" if confirmed else "Sweep invalidation"
+    adverse = setup["stop"] if confirmed else setup["invalidation"]
+    return [{"shape": "trend_line", "point": {"time": start, "price": price},
+             "point2": {"time": end, "price": price}, "text": text,
+             "overrides": {"linecolor": color, "textcolor": color, "linewidth": 1, "linestyle": style,
+                           "showLabel": True, "fontsize": 10}}
+            for price, text, color, style in (
+                (setup["trigger"], "Quant %s %s · 5m close %s %s" %
+                 (trigger_label, side, direction, N.num(setup["trigger"])), "#60a5fa", 0),
+                (adverse, "Quant %s · %s %s" % (side, adverse_label, N.num(adverse)), "#a78bfa", 2))]
+
+
 def research_shapes(o):
-    """Neutral annotations for research confirmations through the latest close."""
+    """Show pending trigger and invalidation levels, plus recent confirmed research setups."""
     review = o.get("research")
     if not review or LAYOUT != CLAUDE_LAYOUT:
         return []
     lo, hi = o.get("day_hl") or (o["close"], o["close"])
-    color = "#a78bfa"
-    options = {"color": color, "fontsize": 10, "bold": True}
+    options = {"color": "#a78bfa", "fontsize": 10, "bold": True}
     summary_price = hi + max(4, (hi - lo) * 0.12)
     shapes = [{"shape": "text", "point": {"time": ts(o["session"], "09:15"), "price": round(summary_price, 2)},
                "text": review["caption"], "overrides": options}]
-    for signal in review["confirmations"][-8:]:
+    for setup in review.get("pending", ()):
+        shapes.extend(research_level_shapes(setup, setup["deadline"]))
+    confirmations = review["confirmations"]
+    for signal in confirmations[-8:]:
         variants = "/".join(name.removeprefix("LS-") for name in signal["variants"])
         shapes.append({"shape": "text", "point": {"time": stamp_ts(signal["candle"]), "price": signal["price"]},
                        "text": f"Research {signal['side']} · {signal['known']} · LS {variants}", "overrides": options})
+    for signal in confirmations[-2:]:
+        shapes.extend(research_level_shapes(signal, signal["confirmed_at"], confirmed=True))
     return shapes
 
 

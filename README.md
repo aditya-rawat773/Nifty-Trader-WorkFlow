@@ -96,6 +96,6 @@ The tests run offline. They replay a recorded Dhan session (Oct 22 2026) through
 
 ## Intraday Quant Research
 
-On each completed five-minute candle the sweep-day job updates the purple research annotations on the Claude TradingView layout. Telegram receives a labeled spot observation when a fresh research confirmation passes. The end-of-day recap includes the totals for LS-001 through LS-005. Paper orders still go through the user-approved ticket chain.
+On each completed five-minute candle the sweep-day job updates the Quant Research annotations on the Claude TradingView layout. A reclaimed sweep posts a planning message with the price needed on a closed candle, the invalidation level and the deadline. If a later candle confirms, Telegram posts a second message with the passed variants and structure-stop reference. Both stages attach the chart when available. The end-of-day recap includes the totals for LS-001 through LS-005. Paper orders still go through the user-approved ticket chain.
 
 For an on-demand review, run `python3 skills/trader-liquidity/sweepday.py research-review --day YYYY-MM-DD` from source. The installed sweep-day script supports the same subcommand. See the [research implementation notes](docs/research/IMPLEMENTATION_SUMMARY.md).

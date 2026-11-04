@@ -118,7 +118,7 @@ Same discipline: in order, stop at the first error, never work around a refusal.
 - Read `~/dayT/trader/sweepday/<date>.md`, the summary the job wrote. It holds the map, every sweep and break, the paper trades and the session picture path.
 - If it's missing (the job didn't run), produce the same from: `python3 "$LIQ/liquidity.py" scan --days 1` and `paper.py journal --day <date>`.
 - Send the picture with SendUserFile if the user wants to see it.
-- Quant Research annotates the Claude TradingView layout during the session and sends Telegram observations for fresh closed-bar confirmations. The end-of-day recap includes the five filter totals. For an on-demand check, run `python3 "$LIQ/sweepday.py" research-review --day YYYY-MM-DD`.
+- Quant Research draws the required candle close and invalidation on the Claude TradingView layout after a fresh sweep. Telegram sends a planning message, then a separate confirmation if a later closed candle qualifies. Each can include the chart. The end-of-day recap includes the five filter totals. For an on-demand check, run `python3 "$LIQ/sweepday.py" research-review --day YYYY-MM-DD`.
 
 
 ## Stage 6: weekly review (on request)

@@ -263,7 +263,13 @@ class Experiment(unittest.TestCase):
         self.assertEqual(before["through"], current[1].end)
         self.assertEqual(before["candidates"], 1)
         self.assertFalse(before["confirmations"])
+        [plan] = before["pending"]
+        self.assertEqual((plan["side"], plan["trigger"], plan["invalidation"]), ("CE", 103, 98))
+        self.assertEqual(plan["deadline"], current[3].end.isoformat())
         after = live.update(current[2].end, raw)
+        self.assertFalse(after["pending"])
+        self.assertEqual(after["confirmations"][0]["sweep_known_at"], plan["sweep_known_at"])
+        self.assertEqual(after["confirmations"][0]["stop"], 97)
         self.assertEqual(after["confirmations"][0]["known"], "09:30")
         self.assertFalse(after["complete"])
         self.assertEqual(live.update(current[2].end, raw), after)
@@ -277,6 +283,22 @@ class Experiment(unittest.TestCase):
         self.assertTrue(result.pop("complete"))
         self.assertEqual(result.pop("through"), SESSION.closes)
         self.assertEqual(result, session_screen(data, DAY))
+
+    def test_intraday_pending_level_disappears_when_invalidated_or_expired(self):
+        previous_day = DAY - timedelta(days=1)
+        previous = Session(previous_day, OPEN - timedelta(days=1), SESSION.closes - timedelta(days=1))
+        prior = tuple(Bar(at, 102, 110, 100, 102) for at in previous.starts())
+        data = replace(fixture(), sessions=(previous, SESSION, FUTURE), spot={previous_day: prior})
+        for low, reason in ((97, "sweep_extreme_invalidated"), (100, "confirmation_expired")):
+            live = IntradayScreen(data, DAY)
+            rows = [bar(0, 103, 100, 102), bar(1, 103, 98, 101),
+                    bar(2, 103, low, 102), bar(3, 103, 100, 102)]
+            raw = [b.as_ta() for b in rows]
+            self.assertEqual(len(live.update(rows[1].end, raw)["pending"]), 1)
+            later = live.update(rows[3].end, raw)
+            self.assertFalse(later["pending"])
+            self.assertFalse(later["confirmations"])
+            self.assertEqual(later["rejections"][reason], 1)
 
     def test_walk_forward_boundaries(self):
         windows, holdout = folds(date(2024, 11, 4), DAY)

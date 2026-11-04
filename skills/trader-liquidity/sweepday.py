@@ -175,8 +175,32 @@ class LiveResearch:
             return None
 
 
-def notify_research(cfg, screen, now):
-    """Send only a fresh confirmation at the latest close, once across restarts."""
+def research_messages(screen):
+    through = screen["through"]
+    stamp = through.isoformat()
+    for plan in screen.get("pending", ()):
+        if plan["sweep_known_at"] != stamp:
+            continue
+        bullish = plan["side"] == "CE"
+        title = "QUANT RESEARCH · PLANNING %s (%s)" % ("LONG" if bullish else "SHORT", plan["side"])
+        text = ("NIFTY 5m close %s %s by %s IST. Sweep invalidates %s %s. Swept pool %s. Spot research." %
+                ("above" if bullish else "below", N.num(plan["trigger"]), N.now_ist(plan["deadline"]).strftime("%H:%M"),
+                 "below" if bullish else "above", N.num(plan["invalidation"]), N.num(plan["pool"])))
+        yield title, text, "planning", plan["side"]
+    for signal in screen["confirmations"]:
+        if signal["confirmed_at"] != stamp:
+            continue
+        bullish = signal["side"] == "CE"
+        title = "QUANT RESEARCH · CONFIRMED %s (%s)" % ("LONG" if bullish else "SHORT", signal["side"])
+        text = ("NIFTY closed %s at %s IST, %s trigger %s. Setup %s IST. Structure stop reference %s. %s." %
+                (N.num(signal["price"]), signal["known"], "above" if bullish else "below", N.num(signal["trigger"]),
+                 N.now_ist(signal["sweep_known_at"]).strftime("%H:%M"), N.num(signal["stop"]),
+                 " · ".join(signal["variants"])))
+        yield title, text, "confirmed", signal["side"]
+
+
+def notify_research(cfg, screen, now, *, chart_drawn=False):
+    """Send fresh planning and confirmation messages, once per observed bar across restarts."""
     through = screen["through"]
     checkpoint = "research-intraday.json"
     try:
@@ -190,13 +214,20 @@ def notify_research(cfg, screen, now):
         age = now - through
         if not cfg.get("notify_telegram", True) or not datetime.timedelta(0) <= age <= datetime.timedelta(minutes=2):
             return
-        for signal in screen["confirmations"]:
-            if signal["known"] != through.strftime("%H:%M"):
-                continue
-            msg = "NIFTY spot confirmation %s IST · %s · %s" % (
-                signal["known"], N.num(signal["price"]), " · ".join(signal["variants"]))
-            if N.telegram("QUANT RESEARCH · %s" % signal["side"], msg):
-                log("Quant Research Telegram: %s %s" % (signal["side"], signal["known"]))
+        messages = list(research_messages(screen))
+        photo = None
+        if messages and chart_drawn and TV.LAYOUT == TV.CLAUDE_LAYOUT:
+            try:
+                out = N.path("charts/quant-research-%s.png" % through.strftime("%Y%m%d-%H%M"))
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                # Leave chart room to the right of the last closed bar for the level labels.
+                right = min(through + 2 * STEP, through.replace(hour=15, minute=30))
+                photo = TV.snapshot(through.date(), out, through=right.strftime("%H:%M"))
+            except (N.NiftyError, OSError) as e:
+                log("Quant Research snapshot unavailable: %s" % e)
+        for title, text, stage, side in messages:
+            if N.telegram(title, text, photo=photo):
+                log("Quant Research Telegram: %s %s %s" % (stage, side, through.strftime("%H:%M")))
     except (N.NiftyError, OSError, ValueError) as e:
         log("Quant Research Telegram unavailable: %s" % e)
 
@@ -456,12 +487,11 @@ def _day(a):
                 screen = live_research.update(d)
                 if screen:
                     o = dict(o, research=screen)
-                if tv_ok:
-                    r = L.draw_quietly(o, cfg)
-                    if r and not r.get("skipped"):
-                        log("drew: %s" % r)
+                drawn = L.draw_quietly(o, cfg) if tv_ok else None
+                if drawn and not drawn.get("skipped"):
+                    log("drew: %s" % drawn)
                 if screen:
-                    notify_research(cfg, screen, N.now_ist())
+                    notify_research(cfg, screen, N.now_ist(), chart_drawn=bool(drawn and drawn.get("drawn")))
                 log("the %s bar closed %s" % (N.clock(last_bar), N.num(o["close"])))
             once.good("error")
         except Exception as e:                                   # a bad pass must not end the day
@@ -477,8 +507,9 @@ def _day(a):
             screen = research_eod(d, now.date())
         if screen:
             o = dict(o, research=screen)
-        if tv_state()[0]:
-            L.draw_quietly(o, cfg)
+        drawn = L.draw_quietly(o, cfg) if tv_state()[0] else None
+        if screen and screen.get("complete"):
+            notify_research(cfg, screen, N.now_ist(), chart_drawn=bool(drawn and drawn.get("drawn")))
         end_of_day(cfg, o, now.date())
     except Exception as e:
         once.bad("eod", "NIFTY sweep day: end of day failed", "%s: %s" % (type(e).__name__, e))

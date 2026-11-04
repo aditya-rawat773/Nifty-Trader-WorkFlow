@@ -73,6 +73,27 @@ def session_screen(data, day):
     return summarize_frame(frame, sweep)
 
 
+def candidate_levels(candidate):
+    bullish = candidate.side == "CE"
+    return {"side": candidate.side, "sweep_known_at": candidate.sweep.end.isoformat(), "pool": candidate.pool.price,
+            "trigger": candidate.sweep.h if bullish else candidate.sweep.l,
+            "invalidation": candidate.sweep.l if bullish else candidate.sweep.h}
+
+
+def pending_plans(current, through, sweep):
+    """Group pools on the same sweep candle, which share trigger and invalidation levels."""
+    plans = {}
+    candidates = sorted(current.sweeps.pending.values(),
+                        key=lambda c: (c.sweep.start, c.pool.pool_type == "swing", c.signal_id))
+    for candidate in candidates:
+        deadline = min(current.session.closes, candidate.sweep.end + sweep.confirmation_bars * STEP)
+        if through < deadline:
+            key = (candidate.side, candidate.sweep.start)
+            if key not in plans:
+                plans[key] = {**candidate_levels(candidate), "deadline": deadline.isoformat()}
+    return list(plans.values())
+
+
 def summarize_frame(frame, sweep):
     counts = {variant: 0 for variant in VARIANTS}
     confirmations = []
@@ -80,9 +101,10 @@ def summarize_frame(frame, sweep):
         passed = [variant for variant in VARIANTS if filter_signal(signal, variant, sweep) is None]
         for variant in passed:
             counts[variant] += 1
-        confirmations.append({"candle": signal.confirmation.start.isoformat(), "known": signal.at.strftime("%H:%M"),
-                              "side": signal.candidate.side, "price": signal.confirmation.c, "variants": passed})
-    return {"candidates": frame.candidates, "counts": counts, "confirmations": confirmations,
+        confirmations.append({**candidate_levels(signal.candidate), "candle": signal.confirmation.start.isoformat(),
+                              "known": signal.at.strftime("%H:%M"), "confirmed_at": signal.at.isoformat(),
+                              "price": signal.confirmation.c, "stop": signal.stop, "variants": passed})
+    return {"candidates": frame.candidates, "counts": counts, "pending": [], "confirmations": confirmations,
             "rejections": dict(Counter(row.reason for row in frame.rejected))}
 
 
@@ -130,6 +152,7 @@ class IntradayScreen:
         frame = self.current.finish() if self.closed else self.current.frame()
         screen = summarize_frame(frame, self.sweep)
         screen["through"] = bars[-1].end if bars else session.opens
+        screen["pending"] = pending_plans(self.current, screen["through"], self.sweep)
         screen["complete"] = self.closed
         return screen
 
