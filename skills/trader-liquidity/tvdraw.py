@@ -78,7 +78,7 @@ def research_confirmed_lines(setup):
              "overrides": {"linecolor": color, "textcolor": "#e2e8f0", "linewidth": width, "linestyle": style,
                            "showLabel": True, "fontsize": 12}}
             for price, text, color, width, style in (
-                (setup["trigger"], "Quant %s confirmed · %s" % (side, N.num(setup["trigger"])),
+                (setup["trigger"], "Trade %s · %s confirmed · %s" % (setup["trade_number"], side, N.num(setup["trigger"])),
                  GREEN if side == "CE" else RED, 2, 0),
                 (setup["stop"], "Quant stop ref. %s" % N.num(setup["stop"]), "#a78bfa", 1, 2))]
 
@@ -97,8 +97,9 @@ def research_shapes(o):
         short = setup["side"] == "PE"
         trigger, invalidation = setup["trigger"], setup["invalidation"]
         deadline = N.now_ist(setup["deadline"])
-        text = "QUANT WATCH %s · by %s\n5m close %s %s\nInvalidation %s" % (
-            setup["side"], deadline.strftime("%H:%M"), "below" if short else "above", N.num(trigger), N.num(invalidation))
+        text = "Trade %s · %s watch by %s\n5m close %s %s\nInvalidation %s" % (
+            setup["trade_number"], setup["side"], deadline.strftime("%H:%M"),
+            "below" if short else "above", N.num(trigger), N.num(invalidation))
         box = watch_box(stamp_ts(setup["sweep_known_at"]), stamp_ts(setup["deadline"]),
                         trigger, invalidation, text, short)
         box["overrides"]["horzLabelsAlign"] = "center"
@@ -107,7 +108,8 @@ def research_shapes(o):
     for signal in confirmations[-8:-2]:
         variants = "/".join(name.removeprefix("LS-") for name in signal["variants"])
         shapes.append({"shape": "text", "point": {"time": stamp_ts(signal["candle"]), "price": signal["price"]},
-                       "text": f"Research {signal['side']} · {signal['known']} · LS {variants}", "overrides": options})
+                       "text": f"Trade {signal['trade_number']} · {signal['side']} · {signal['known']} · LS {variants}",
+                       "overrides": options})
     for signal in confirmations[-2:]:
         shapes.extend(research_confirmed_lines(signal))
     return shapes

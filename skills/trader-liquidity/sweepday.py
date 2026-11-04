@@ -184,10 +184,10 @@ def research_messages(screen):
             continue
         side = plan["side"]
         long = side == "CE"
-        title = f"NIFTY 50 · QUANT WATCH · {'LONG' if long else 'SHORT'} ({side})"
+        title = f"Trade {plan['trade_number']} · QUANT WATCH · {'LONG' if long else 'SHORT'} ({side})"
         deadline = N.now_ist(plan["deadline"])
         text = "\n".join((
-            f"{session} · {through:%H:%M} IST · 5-minute spot",
+            f"NIFTY 50 · {session} · {through:%H:%M} IST · 5-minute spot",
             "",
             f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}",
             f"Invalidation · {'Low below' if long else 'High above'} {N.num(plan['invalidation'])}",
@@ -200,10 +200,10 @@ def research_messages(screen):
             continue
         side = signal["side"]
         long = side == "CE"
-        title = f"NIFTY 50 · QUANT CONFIRMED · {'LONG' if long else 'SHORT'} ({side})"
+        title = f"Trade {signal['trade_number']} · QUANT CONFIRMED · {'LONG' if long else 'SHORT'} ({side})"
         opened = N.now_ist(signal["sweep_known_at"])
         text = "\n".join((
-            f"{session} · {through:%H:%M} IST · 5-minute spot",
+            f"NIFTY 50 · {session} · {through:%H:%M} IST · 5-minute spot",
             "",
             f"Confirming close · {N.num(signal['price'])}",
             f"Trigger · Close {'above' if long else 'below'} {N.num(signal['trigger'])}",
@@ -212,6 +212,22 @@ def research_messages(screen):
             f"Variants · {' / '.join(signal['variants'])}",
         ))
         yield title, text, "confirmed", side
+    for watch in screen.get("closed_watches", ()):
+        if watch["closed_at"] != stamp:
+            continue
+        side = watch["side"]
+        reason = watch["reason"]
+        if reason == "sweep_extreme_invalidated":
+            status = "INVALIDATED"
+            detail = ("Low below " if side == "CE" else "High above ") + N.num(watch["invalidation"])
+        else:
+            status, detail = {
+                "confirmation_expired": ("EXPIRED", "No confirming close by the deadline"),
+                "opposing_candidate": ("INVALIDATED", "An opposing sweep appeared"),
+                "duplicate_confirmation": ("SUPERSEDED", "Another watch confirmed on this candle"),
+            }[reason]
+        title = f"Trade {watch['trade_number']} · QUANT {status} ({side})"
+        yield title, f"{session} · {through:%H:%M} IST · {detail}.", "closed", side
 
 
 def notify_research(cfg, screen, now, *, chart_drawn=False):
@@ -231,7 +247,7 @@ def notify_research(cfg, screen, now, *, chart_drawn=False):
             return
         messages = list(research_messages(screen))
         photo = None
-        if messages and chart_drawn and TV.LAYOUT == TV.CLAUDE_LAYOUT:
+        if any(stage != "closed" for _, _, stage, _ in messages) and chart_drawn and TV.LAYOUT == TV.CLAUDE_LAYOUT:
             try:
                 out = N.path("charts/quant-research-%s.png" % through.strftime("%Y%m%d-%H%M"))
                 os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -244,7 +260,7 @@ def notify_research(cfg, screen, now, *, chart_drawn=False):
             except (N.NiftyError, OSError) as e:
                 log("Quant Research snapshot unavailable: %s" % e)
         for title, text, stage, side in messages:
-            if N.telegram(title, text, photo=photo):
+            if N.telegram(title, text, photo=None if stage == "closed" else photo):
                 log("Quant Research Telegram: %s %s %s" % (stage, side, through.strftime("%H:%M")))
     except (N.NiftyError, OSError, ValueError) as e:
         log("Quant Research Telegram unavailable: %s" % e)

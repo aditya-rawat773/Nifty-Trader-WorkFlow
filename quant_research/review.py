@@ -72,8 +72,8 @@ def session_screen(data, day):
     if blocks:
         raise ValueError("Cached spot evidence is incomplete for the review — " + ", ".join(sorted(blocks)))
     sweep = SCREEN_SWEEP_RULES
-    frame, = build_replay(data, day, sweep, ZoneRules(), start=day)
-    return summarize_frame(frame, sweep)
+    frame, = build_replay(data, day, sweep, ZoneRules(), start=day, history_days=(day,))
+    return summarize_frame(frame, sweep, frame.candidates)
 
 
 def candidate_levels(candidate):
@@ -83,31 +83,49 @@ def candidate_levels(candidate):
             "invalidation": candidate.sweep.l if bullish else candidate.sweep.h}
 
 
-def pending_plans(current, through, sweep):
-    """Group pools on the same sweep candle, which share trigger and invalidation levels."""
-    plans = {}
-    candidates = sorted(current.sweeps.pending.values(),
-                        key=lambda c: (c.sweep.start, c.pool.pool_type == "swing", c.signal_id))
-    for candidate in candidates:
-        deadline = min(current.session.closes, candidate.sweep.end + sweep.confirmation_bars * STEP)
-        if through < deadline:
-            key = (candidate.side, candidate.sweep.start)
-            if key not in plans:
-                plans[key] = {**candidate_levels(candidate), "deadline": deadline.isoformat()}
-    return list(plans.values())
+def watch_groups(candidates, rejected, closes):
+    """Number watches in market order, including watches reconstructed after a restart."""
+    groups = {}
+    for candidate in sorted(candidates, key=lambda c: (c.sweep.start, c.pool.pool_type == "swing", c.signal_id)):
+        decision = rejected.get(candidate.signal_id)
+        if candidate.sweep.end >= closes or (decision and decision.at == candidate.sweep.end):
+            continue  # This candidate never appeared as a watch on a closed bar.
+        groups.setdefault((candidate.side, candidate.sweep.start), []).append(candidate)
+    return groups
 
 
-def summarize_frame(frame, sweep):
+def summarize_frame(frame, sweep, candidates):
     counts = {variant: 0 for variant in VARIANTS}
+    rejected = {decision.signal_id: decision for decision in frame.rejected}
+    groups = watch_groups(candidates, rejected, frame.session.closes)
+    numbers = {key: number for number, key in enumerate(groups, 1)}
+    confirmed_keys = set()
     confirmations = []
     for signal in frame.signals:
+        key = (signal.candidate.side, signal.candidate.sweep.start)
+        confirmed_keys.add(key)
         passed = [variant for variant in VARIANTS if filter_signal(signal, variant, sweep) is None]
         for variant in passed:
             counts[variant] += 1
-        confirmations.append({**candidate_levels(signal.candidate), "candle": signal.confirmation.start.isoformat(),
+        confirmations.append({**candidate_levels(signal.candidate), "trade_number": numbers[key],
+                              "candle": signal.confirmation.start.isoformat(),
                               "known": signal.at.strftime("%H:%M"), "confirmed_at": signal.at.isoformat(),
                               "price": signal.confirmation.c, "stop": signal.stop, "variants": passed})
-    return {"candidates": frame.candidates, "counts": counts, "pending": [], "confirmations": confirmations,
+    pending, closed = [], []
+    for key, group in groups.items():
+        if key in confirmed_keys:
+            continue
+        candidate = group[0]
+        watch = {**candidate_levels(candidate), "trade_number": numbers[key]}
+        decisions = [rejected.get(item.signal_id) for item in group]
+        if all(decisions):
+            decision = max(decisions, key=lambda item: item.at)
+            closed.append({**watch, "closed_at": decision.at.isoformat(), "reason": decision.reason})
+        else:
+            deadline = min(frame.session.closes, candidate.sweep.end + sweep.confirmation_bars * STEP)
+            pending.append({**watch, "deadline": deadline.isoformat()})
+    return {"candidates": len(candidates), "counts": counts, "pending": pending, "confirmations": confirmations,
+            "closed_watches": closed,
             "rejections": dict(Counter(row.reason for row in frame.rejected))}
 
 
@@ -153,9 +171,8 @@ class IntradayScreen:
             self.current.observe(bar)
         self.closed = len(bars) == len(starts)
         frame = self.current.finish() if self.closed else self.current.frame()
-        screen = summarize_frame(frame, self.sweep)
+        screen = summarize_frame(frame, self.sweep, self.current.sweeps.candidates)
         screen["through"] = bars[-1].end if bars else session.opens
-        screen["pending"] = pending_plans(self.current, screen["through"], self.sweep)
         screen["complete"] = self.closed
         return screen
 

@@ -1505,13 +1505,13 @@ class Liquidity(unittest.TestCase):
         research = {"caption": "Quant Research (spot only) · 1 confirmation", "confirmations": [
             {"candle": f"{D.isoformat()}T10:20:00", "known": "10:25", "price": 22726.10,
              "side": "CE", "variants": ["LS-001", "LS-003"], "sweep_known_at": at("10:20").isoformat(),
-             "trigger": 22720, "stop": 22702, "confirmed_at": at("10:25").isoformat()}]}
+             "trigger": 22720, "stop": 22702, "confirmed_at": at("10:25").isoformat(), "trade_number": 1}]}
         report = {"session": D.isoformat(), "events": [], "close": 22726.10,
                   "day_hl": (22600, 22800), "research": research}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(report)
         self.assertEqual(len(shapes), 3)
-        self.assertEqual(shapes[1]["text"], "Quant CE confirmed · 22,720.00")
+        self.assertEqual(shapes[1]["text"], "Trade 1 · CE confirmed · 22,720.00")
         self.assertEqual([s["point"]["price"] for s in shapes[1:]], [22720, 22702])
         self.assertTrue(all(s["point"]["time"] == chart.stamp_ts(at("10:25").isoformat()) for s in shapes[1:]))
         self.assertEqual(shapes[1]["overrides"]["linecolor"], chart.GREEN)
@@ -1540,7 +1540,7 @@ class Liquidity(unittest.TestCase):
         sd = load("trader-liquidity", "sweepday")
         chart = sd.TV
         plan = {"side": "CE", "sweep_known_at": at("10:20").isoformat(), "deadline": at("10:50").isoformat(),
-                "trigger": 22720, "invalidation": 22703, "pool": 22710}
+                "trigger": 22720, "invalidation": 22703, "pool": 22710, "trade_number": 1}
         confirmed = dict(plan, known="10:25", confirmed_at=at("10:25").isoformat(), price=22726.10,
                          stop=22702, variants=["LS-001", "LS-003"])
         with tempfile.TemporaryDirectory() as home, mock.patch.object(N, "HOME", home), \
@@ -1551,7 +1551,7 @@ class Liquidity(unittest.TestCase):
             sd.notify_research(CFG, pending, at("10:21"), chart_drawn=True)
             sd.notify_research(CFG, pending, at("10:21"), chart_drawn=True)
             self.assertEqual(send.call_count, 1)
-            self.assertEqual(send.call_args.args[0], "NIFTY 50 · QUANT WATCH · LONG (CE)")
+            self.assertEqual(send.call_args.args[0], "Trade 1 · QUANT WATCH · LONG (CE)")
             self.assertIn("Trigger · Close above 22,720.00\nInvalidation · Low below 22,703.00\n"
                           "Valid through · 10:50 IST", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "planning.png")
@@ -1562,7 +1562,7 @@ class Liquidity(unittest.TestCase):
             sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
             sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
             self.assertEqual(send.call_count, 2)
-            self.assertEqual(send.call_args.args[0], "NIFTY 50 · QUANT CONFIRMED · LONG (CE)")
+            self.assertEqual(send.call_args.args[0], "Trade 1 · QUANT CONFIRMED · LONG (CE)")
             self.assertIn("Confirming close · 22,726.10", send.call_args.args[1])
             self.assertIn("Watch opened · 10:20 IST\nVariants · LS-001 / LS-003", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "confirmed.png")
@@ -1580,18 +1580,18 @@ class Liquidity(unittest.TestCase):
         sd = load("trader-liquidity", "sweepday")
         chart = sd.TV
         plan = {"side": "PE", "sweep_known_at": at("10:20").isoformat(), "deadline": at("10:30").isoformat(),
-                "trigger": 22703, "invalidation": 22720, "pool": 22710}
+                "trigger": 22703, "invalidation": 22720, "pool": 22710, "trade_number": 2}
         screen = {"through": at("10:20"), "caption": "Research", "pending": [plan], "confirmations": []}
         o = {"session": D.isoformat(), "close": 22711, "research": screen}
         with tempfile.TemporaryDirectory() as home, mock.patch.object(N, "HOME", home), \
                 mock.patch.object(N, "telegram", return_value=True) as send, mock.patch.object(sd, "log"), \
                 mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT), \
-                mock.patch.object(chart, "snapshot", side_effect=chart.TVError("unavailable")):
+                mock.patch.object(chart, "snapshot", side_effect=chart.TVError("unavailable")) as snapshot:
             shapes = chart.research_shapes(o)
             _, watch = shapes
             self.assertEqual(watch["shape"], "rectangle")
             self.assertEqual((watch["point"]["price"], watch["point2"]["price"]), (22720, 22703))
-            self.assertIn("QUANT WATCH PE · by 10:30\n5m close below 22,703.00", watch["text"])
+            self.assertIn("Trade 2 · PE watch by 10:30\n5m close below 22,703.00", watch["text"])
             self.assertIn("Invalidation 22,720.00", watch["text"])
             self.assertEqual(watch["overrides"]["color"], chart.AMBER)
             self.assertEqual(watch["point"]["time"], chart.stamp_ts(plan["sweep_known_at"]))
@@ -1599,9 +1599,19 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(chart.research_shapes(dict(o, research=dict(screen, pending=[]))), shapes[:1])
             sd.notify_research(CFG, screen, at("10:21"), chart_drawn=True)
             send.assert_called_once()
-            self.assertEqual(send.call_args.args[0], "NIFTY 50 · QUANT WATCH · SHORT (PE)")
+            self.assertEqual(send.call_args.args[0], "Trade 2 · QUANT WATCH · SHORT (PE)")
             self.assertIn("Trigger · Close below 22,703.00\nInvalidation · High above 22,720.00", send.call_args.args[1])
             self.assertIsNone(send.call_args.kwargs["photo"])
+
+            closed = dict(screen, through=at("10:25"), pending=[], closed_watches=[
+                dict(plan, closed_at=at("10:25").isoformat(), reason="sweep_extreme_invalidated")])
+            sd.notify_research(CFG, closed, at("10:26"), chart_drawn=True)
+            sd.notify_research(CFG, closed, at("10:26"), chart_drawn=True)
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args.args[0], "Trade 2 · QUANT INVALIDATED (PE)")
+            self.assertIn("10:25 IST · High above 22,720.00", send.call_args.args[1])
+            self.assertIsNone(send.call_args.kwargs["photo"])
+            snapshot.assert_called_once()
 
     def test_research_eod_failure_does_not_raise(self):
         sd = load("trader-liquidity", "sweepday")

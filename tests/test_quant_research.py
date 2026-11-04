@@ -265,10 +265,13 @@ class Experiment(unittest.TestCase):
         self.assertFalse(before["confirmations"])
         [plan] = before["pending"]
         self.assertEqual((plan["side"], plan["trigger"], plan["invalidation"]), ("CE", 103, 98))
+        self.assertEqual(plan["trade_number"], 1)
         self.assertEqual(plan["deadline"], current[7].end.isoformat())
         after = live.update(current[2].end, raw)
         self.assertFalse(after["pending"])
         self.assertEqual(after["confirmations"][0]["sweep_known_at"], plan["sweep_known_at"])
+        self.assertEqual(after["confirmations"][0]["trade_number"], plan["trade_number"])
+        self.assertEqual(IntradayScreen(data, DAY).update(current[2].end, raw), after)
         self.assertEqual(after["confirmations"][0]["stop"], 97)
         self.assertEqual(after["confirmations"][0]["known"], "09:30")
         self.assertFalse(after["complete"])
@@ -294,11 +297,14 @@ class Experiment(unittest.TestCase):
             rows = [bar(0, 103, 100, 102), bar(1, 103, 98, 101), bar(2, 103, low, 102)]
             rows += [bar(i, 103, 100, 102) for i in range(3, 8)]
             raw = [b.as_ta() for b in rows]
-            self.assertEqual(len(live.update(rows[1].end, raw)["pending"]), 1)
+            [watch] = live.update(rows[1].end, raw)["pending"]
             later = live.update(rows[2 if low == 97 else 7].end, raw)
             self.assertFalse(later["pending"])
             self.assertFalse(later["confirmations"])
             self.assertEqual(later["rejections"][reason], 1)
+            [closed] = later["closed_watches"]
+            self.assertEqual((closed["trade_number"], closed["closed_at"], closed["reason"]),
+                             (watch["trade_number"], later["through"].isoformat(), reason))
 
     def test_intraday_confirms_on_sixth_candle_but_not_seventh(self):
         previous_day = DAY - timedelta(days=1)
