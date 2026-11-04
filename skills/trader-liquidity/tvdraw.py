@@ -33,6 +33,7 @@ SYMBOL = "NSE:NIFTY"
 STATE = "tv-liquidity-drawings.json"
 TICK = 0.05
 RED, GREEN, GREY, BLUE = "#f23645", "#089981", "#9598a1", "#2962ff"
+AMBER = "#ff9800"
 FILL = {"BSL": "rgba(242,54,69,%s)", "SSL": "rgba(8,153,129,%s)"}
 STYLE = {"strong": (2, 0, "0.25"), "medium": (1, 0, "0.15"), "weak": (1, 2, "0.08")}   # width, line style, fill
 
@@ -59,22 +60,27 @@ def pick(zones):
     return [z for z in zones if abs(z["dist_atr"]) <= 1.0 and (z["tier"] != "weak" or abs(z["dist_atr"]) <= 0.35)][:4]
 
 
-def research_level_shapes(setup, until, confirmed=False):
+def watch_box(start, end, trigger, invalidation, text, short):
+    return {"shape": "rectangle", "point": {"time": start, "price": max(trigger, invalidation)},
+            "point2": {"time": end, "price": min(trigger, invalidation)}, "text": text,
+            "overrides": {"color": AMBER, "linewidth": 2, "linestyle": 2, "fillBackground": True,
+                          "backgroundColor": "rgba(255,152,0,0.10)", "textColor": AMBER, "fontSize": 12,
+                          "bold": True, "horzLabelsAlign": "left", "vertLabelsAlign": "top" if short else "bottom"}}
+
+
+def research_confirmed_lines(setup):
     side = setup["side"]
-    direction = "above" if side == "CE" else "below"
-    start = stamp_ts(setup["sweep_known_at"])
-    end = max(start + 300, stamp_ts(until))
-    trigger_label = "Confirmed" if confirmed else "Planning"
-    adverse_label = "Structure stop reference" if confirmed else "Sweep invalidation"
-    adverse = setup["stop"] if confirmed else setup["invalidation"]
-    return [{"shape": "trend_line", "point": {"time": start, "price": price},
+    confirmed = stamp_ts(setup["confirmed_at"])
+    # The trigger line starts where the confirmation was known, as the liquidity setup line does.
+    end = confirmed + 600
+    return [{"shape": "trend_line", "point": {"time": confirmed, "price": price},
              "point2": {"time": end, "price": price}, "text": text,
-             "overrides": {"linecolor": color, "textcolor": color, "linewidth": 1, "linestyle": style,
-                           "showLabel": True, "fontsize": 10}}
-            for price, text, color, style in (
-                (setup["trigger"], "Quant %s %s · 5m close %s %s" %
-                 (trigger_label, side, direction, N.num(setup["trigger"])), "#60a5fa", 0),
-                (adverse, "Quant %s · %s %s" % (side, adverse_label, N.num(adverse)), "#a78bfa", 2))]
+             "overrides": {"linecolor": color, "textcolor": color, "linewidth": width, "linestyle": style,
+                           "showLabel": True, "fontsize": 12}}
+            for price, text, color, width, style in (
+                (setup["trigger"], "Quant %s confirmed · %s" % (side, N.num(setup["trigger"])),
+                 GREEN if side == "CE" else RED, 2, 0),
+                (setup["stop"], "Quant stop ref. %s" % N.num(setup["stop"]), "#a78bfa", 1, 2))]
 
 
 def research_shapes(o):
@@ -88,14 +94,22 @@ def research_shapes(o):
     shapes = [{"shape": "text", "point": {"time": ts(o["session"], "09:15"), "price": round(summary_price, 2)},
                "text": review["caption"], "overrides": options}]
     for setup in review.get("pending", ()):
-        shapes.extend(research_level_shapes(setup, setup["deadline"]))
+        short = setup["side"] == "PE"
+        trigger, invalidation = setup["trigger"], setup["invalidation"]
+        deadline = N.now_ist(setup["deadline"])
+        text = "QUANT WATCH %s · by %s\n5m close %s %s\nInvalidation %s" % (
+            setup["side"], deadline.strftime("%H:%M"), "below" if short else "above", N.num(trigger), N.num(invalidation))
+        box = watch_box(stamp_ts(setup["sweep_known_at"]), stamp_ts(setup["deadline"]),
+                        trigger, invalidation, text, short)
+        box["overrides"]["horzLabelsAlign"] = "center"
+        shapes.append(box)
     confirmations = review["confirmations"]
     for signal in confirmations[-8:]:
         variants = "/".join(name.removeprefix("LS-") for name in signal["variants"])
         shapes.append({"shape": "text", "point": {"time": stamp_ts(signal["candle"]), "price": signal["price"]},
                        "text": f"Research {signal['side']} · {signal['known']} · LS {variants}", "overrides": options})
     for signal in confirmations[-2:]:
-        shapes.extend(research_level_shapes(signal, signal["confirmed_at"], confirmed=True))
+        shapes.extend(research_confirmed_lines(signal))
     return shapes
 
 
@@ -156,7 +170,7 @@ def spec(o, trades=()):
                     "text": "%s: %s" % (b["text"], ("%s are against it" % ("shorts" if b["trend"] == "up" else "longs"))
                                         if o.get("strong_only") else "%s only" % ("longs" if b["trend"] == "up" else "shorts")),
                     "overrides": {"color": GREEN if b["trend"] == "up" else RED, "fontsize": 12, "bold": True}})
-    amber = "#ff9800"
+    amber = AMBER
     last = (o.get("window") or [None, "14:30"])[1]             # a sweep must confirm by then to be a setup
     for p in o.get("pending") or []:                         # a pool pierced, the close back not in yet
         if p["since"] >= last:
@@ -169,11 +183,7 @@ def spec(o, trades=()):
                                                                "{:,.0f}".format(lvl), by)
         if o.get("strong_only"):
             text += ", with a pin bar or engulfing candle"
-        out.append({"shape": "rectangle", "point": {"time": ts(day, p["since"]), "price": max(lvl, ext)},
-                    "point2": {"time": ts(day, by), "price": min(lvl, ext)}, "text": text,
-                    "overrides": {"color": amber, "linewidth": 2, "linestyle": 2, "fillBackground": True,
-                                  "backgroundColor": "rgba(255,152,0,0.10)", "textColor": amber, "fontSize": 12,
-                                  "bold": True, "horzLabelsAlign": "left", "vertLabelsAlign": "top" if up else "bottom"}})
+        out.append(watch_box(ts(day, p["since"]), ts(day, by), lvl, ext, text, up))
     n = o.get("now")
     w = o.get("window")
     upto = stamp_ts(o["last_bar"]) + 300 if o.get("last_bar") else ts(day, "15:15")   # the latest candle's close
@@ -349,10 +359,10 @@ def remove():
         return _finish(ev, None)
 
 
-def snapshot(day, out, through="15:25"):
-    """A picture of session `day` (date), rendered by TradingView; the visible range is restored after."""
+def snapshot(day, out, through="15:25", *, since="09:15"):
+    """A TradingView picture of the requested session range; the visible range is restored after."""
     with lock():
-        ev = bridge({"action": "snapshot", "out": out, "from": ts(day.isoformat(), "09:15"),
+        ev = bridge({"action": "snapshot", "out": out, "from": ts(day.isoformat(), since),
                      "to": ts(day.isoformat(), through)}, timeout=60)
     last = ev[-1]
     if "snapshot" not in last:

@@ -1514,7 +1514,9 @@ class Liquidity(unittest.TestCase):
         self.assertEqual(shapes[1]["shape"], "text")
         self.assertIn("10:25 · LS 001/003", shapes[1]["text"])
         self.assertEqual([s["point"]["price"] for s in shapes[2:]], [22720, 22702])
-        self.assertTrue(all(s["point"]["time"] == chart.stamp_ts(at("10:20").isoformat()) for s in shapes[2:]))
+        self.assertTrue(all(s["point"]["time"] == chart.stamp_ts(at("10:25").isoformat()) for s in shapes[2:]))
+        self.assertEqual(shapes[2]["overrides"]["linecolor"], chart.GREEN)
+        self.assertEqual(shapes[3]["overrides"]["linestyle"], 2)
         with mock.patch.object(chart, "LAYOUT", "/chart/another-layout/"):
             self.assertEqual(chart.research_shapes(report), [])
 
@@ -1553,6 +1555,8 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(send.call_args.args[0], "QUANT RESEARCH · PLANNING LONG (CE)")
             self.assertIn("close above 22,720.00 by 10:50 IST", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "planning.png")
+            self.assertEqual(snap.call_args.kwargs["through"], "10:55")
+            self.assertEqual(snap.call_args.kwargs["since"], "09:15")
 
             later = {"through": at("10:25"), "pending": [], "confirmations": [confirmed]}
             sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
@@ -1562,7 +1566,7 @@ class Liquidity(unittest.TestCase):
             self.assertIn("LS-001 · LS-003", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "confirmed.png")
             self.assertEqual(snap.call_count, 2)
-            self.assertEqual(snap.call_args.kwargs["through"], "10:35")
+            self.assertEqual(snap.call_args.kwargs["through"], "10:40")
 
             stale = {"through": at("10:30"), "confirmations": [dict(confirmed, known="10:30",
                      confirmed_at=at("10:30").isoformat())]}
@@ -1583,9 +1587,15 @@ class Liquidity(unittest.TestCase):
                 mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT), \
                 mock.patch.object(chart, "snapshot", side_effect=chart.TVError("unavailable")):
             shapes = chart.research_shapes(o)
-            self.assertEqual([s["point"]["price"] for s in shapes[1:]], [22703, 22720])
-            self.assertIn("5m close below", shapes[1]["text"])
-            self.assertEqual(shapes[1]["point2"]["time"], chart.stamp_ts(plan["deadline"]))
+            _, watch = shapes
+            self.assertEqual(watch["shape"], "rectangle")
+            self.assertEqual((watch["point"]["price"], watch["point2"]["price"]), (22720, 22703))
+            self.assertIn("QUANT WATCH PE · by 10:30\n5m close below 22,703.00", watch["text"])
+            self.assertIn("Invalidation 22,720.00", watch["text"])
+            self.assertEqual(watch["overrides"]["color"], chart.AMBER)
+            self.assertEqual(watch["point"]["time"], chart.stamp_ts(plan["sweep_known_at"]))
+            self.assertEqual(watch["point2"]["time"], chart.stamp_ts(plan["deadline"]))
+            self.assertEqual(chart.research_shapes(dict(o, research=dict(screen, pending=[]))), shapes[:1])
             sd.notify_research(CFG, screen, at("10:21"), chart_drawn=True)
             send.assert_called_once()
             self.assertEqual(send.call_args.args[0], "QUANT RESEARCH · PLANNING SHORT (PE)")

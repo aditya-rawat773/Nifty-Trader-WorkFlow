@@ -220,9 +220,12 @@ def notify_research(cfg, screen, now, *, chart_drawn=False):
             try:
                 out = N.path("charts/quant-research-%s.png" % through.strftime("%Y%m%d-%H%M"))
                 os.makedirs(os.path.dirname(out), exist_ok=True)
-                # Leave chart room to the right of the last closed bar for the level labels.
-                right = min(through + 2 * STEP, through.replace(hour=15, minute=30))
-                photo = TV.snapshot(through.date(), out, through=right.strftime("%H:%M"))
+                # Include the whole new watch box and one candle of room for its label.
+                deadline = max((N.now_ist(p["deadline"]) for p in screen.get("pending", ())
+                                if p["sweep_known_at"] == through.isoformat()), default=through + STEP)
+                right = min(max(through + 3 * STEP, deadline + STEP), through.replace(hour=15, minute=30))
+                left = max(through - 15 * STEP, datetime.datetime.combine(through.date(), N.OPEN))
+                photo = TV.snapshot(through.date(), out, through=right.strftime("%H:%M"), since=left.strftime("%H:%M"))
             except (N.NiftyError, OSError) as e:
                 log("Quant Research snapshot unavailable: %s" % e)
         for title, text, stage, side in messages:
