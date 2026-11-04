@@ -13,9 +13,11 @@ from quant_research.experiments.runner import experiment, main
 from quant_research.levels import Frames, ZoneBook, ZoneRules, level
 from quant_research.models import Bar, Contract, Quote, Session, STEP
 from quant_research.records import Records, canonical
+from quant_research.replay import ReplayDay
 from quant_research.review import IntradayScreen, session_screen
 from quant_research.statistics import folds, intervals, paired
 from quant_research.strategy import Candidate, Signal, SweepRules, Sweeps, VARIANTS, as_pool, filter_signal, opposing_space
+from research.quant_confirmation_quality import directional_close, sample_sessions, score_session
 
 DAY = date(2026, 11, 3)
 OPEN = datetime.combine(DAY, time(9, 15))
@@ -238,6 +240,25 @@ class Execution(unittest.TestCase):
 
 
 class Experiment(unittest.TestCase):
+    def test_prospective_confirmation_quality_boundaries(self):
+        self.assertTrue(directional_close(bar(2, 104, 100, 103), "CE"))
+        self.assertFalse(directional_close(bar(2, 104, 100, 102.99), "CE"))
+        self.assertTrue(directional_close(bar(2, 104, 100, 101), "PE"))
+        self.assertFalse(directional_close(bar(2, 104, 100, 101.01), "PE"))
+        self.assertFalse(directional_close(bar(2, 100, 100, 100), "CE"))
+        with self.assertRaisesRegex(ValueError, "40 verified regular sessions"):
+            sample_sessions(fixture(), OPEN)
+
+    def test_prospective_confirmation_quality_scores_from_next_open(self):
+        rows = (bar(0), bar(1), bar(2, 104, 100, 102), Bar(bar(3).start, 105, 116, 104, 106))
+        frame = ReplayDay(SESSION, rows, (), (), (), (), 0, (), ())
+        confirmations = [{"candle": rows[2].start.isoformat(), "confirmed_at": rows[2].end.isoformat(),
+                          "side": "CE", "stop": 100, "trade_number": number} for number in (1, 2)]
+        [trade] = score_session(frame, confirmations, filtered=False)
+        self.assertEqual(trade[:2], ("target", 2.0))
+        self.assertAlmostEqual(trade[2], 2.0 - 0.0004 * 105 / 5)
+        self.assertEqual(score_session(frame, confirmations, filtered=True), [])
+
     def test_missing_data_blocks_cli(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "spot.json"
