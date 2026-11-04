@@ -31,7 +31,7 @@ LAYOUT = os.environ.get("TV_LAYOUT_PATH", "/chart/eM287QmV/")      # the "Claude
 SYMBOL = "NSE:NIFTY"
 STATE = "tv-liquidity-drawings.json"
 TICK = 0.05
-RED, GREEN, GREY = "#f23645", "#089981", "#9598a1"
+RED, GREEN, GREY, BLUE = "#f23645", "#089981", "#9598a1", "#2962ff"
 FILL = {"BSL": "rgba(242,54,69,%s)", "SSL": "rgba(8,153,129,%s)"}
 STYLE = {"strong": (2, 0, "0.25"), "medium": (1, 0, "0.15"), "weak": (1, 2, "0.08")}   # width, line style, fill
 
@@ -142,22 +142,23 @@ def spec(o, trades=()):
             continue
         short = st["dir"] == "short"
         e_t = stamp_ts(e["bar"]) + 300                        # the confirming candle's close
+        out += add_shapes(st, day, upto)                      # where lots were (or can be) added, taken or not
+        res = st["result"]
+        x_t = {"open": upto, "time": ts(day, "15:15")}.get(res["why"]) or ts(day, res["at"]) + 300   # to stop / target
+        trail = st.get("exit_model") == "trail"               # the green zone is then the +1R breakeven trigger
+        if trail and res.get("armed"):                        # where the stop has trailed to (or went out), taken or not
+            out.append({"shape": "trend_line", "point": {"time": max(e_t, x_t - 1800), "price": res["stop_now"]},
+                        "point2": {"time": max(x_t, e_t + 600), "price": res["stop_now"]},
+                        "overrides": {"linecolor": amber, "linewidth": 2, "linestyle": 2}})
         if any(abs(stamp_ts(t["entry_time"]) - e_t) <= 900 and (t["side"] == "PE") == short
                for t in trades if t.get("entry_time")):
             continue                                          # taken: the paper trade is drawn instead
-        res = st["result"]
         live = bool(n) and n["bar"] == e["bar"] and n["side"] == e["side"]
-        x_t = {"open": upto, "time": ts(day, "15:15")}.get(res["why"]) or ts(day, res["at"]) + 300   # to stop / target
-        trail = st.get("exit_model") == "trail"               # the green zone is then the +1R breakeven trigger
         out.append({"shape": "short_position" if short else "long_position",
                     "point": {"time": e_t, "price": st["entry"]},
                     "point2": {"time": max(x_t, e_t + 600), "price": st["entry"]},
                     "overrides": {"profitLevel": round(abs((st["be_level"] if trail else st["target"]) - st["entry"]) / TICK),
                                   "stopLevel": round(abs(st["entry"] - st["stop"]) / TICK), "showPriceLabels": False}})
-        if trail and res.get("armed"):                        # where the stop has trailed to (or went out)
-            out.append({"shape": "trend_line", "point": {"time": max(e_t, x_t - 1800), "price": res["stop_now"]},
-                        "point2": {"time": max(x_t, e_t + 600), "price": res["stop_now"]},
-                        "overrides": {"linecolor": amber, "linewidth": 2, "linestyle": 2}})
         at = datetime.datetime.fromtimestamp(e_t, N.IST).strftime("%H:%M")
         outside = bool(w) and not w[0] <= at <= w[1]
         strong = " [%s]" % st["strength"] if st.get("strength") else ""
@@ -193,18 +194,45 @@ def spec(o, trades=()):
         e_t = stamp_ts(t["entry_time"])
         x_t = max(stamp_ts(t["exit_time"]) if t.get("exit_time") else upto, e_t + 600)
         long_ = t["side"] == "CE"
+        top = t["be_level"] if t.get("trail") and t.get("be_level") is not None else t["spot_target"]   # trailing: no target
         out.append({"shape": "long_position" if long_ else "short_position",
                     "point": {"time": e_t, "price": t["spot_entry"]}, "point2": {"time": x_t, "price": t["spot_entry"]},
-                    "overrides": {"profitLevel": round(abs(t["spot_target"] - t["spot_entry"]) / TICK),
+                    "overrides": {"profitLevel": round(abs(top - t["spot_entry"]) / TICK),
                                   "stopLevel": round(abs(t["spot_entry"] - t["spot_stop"]) / TICK),
                                   "showPriceLabels": False}})
         pnl = t.get("pnl")
         label = "%s %s x%d  %s" % ("LONG" if long_ else "SHORT", t["name"], t["lots"],
                                    "open" if pnl is None else "%s (%s)" % (t.get("reason", ""), N.money(pnl)))
         col = GREY if pnl is None else GREEN if pnl > 0 else RED
-        out.append({"shape": "text", "point": {"time": e_t, "price": t["spot_target"]}, "text": label,
+        out.append({"shape": "text", "point": {"time": e_t, "price": top}, "text": label,
                     "overrides": {"color": col, "fontsize": 12, "bold": True, "fillBackground": True,
                                   "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}})
+    return out
+
+
+def add_shapes(st, day, upto):
+    """A marker at each add candle's close (pyramid.py) and, while the trade is open with room for more,
+    a dashed line at the level the next close must cross for the next add."""
+    out = []
+    up = st["dir"] == "long"
+    for a in st.get("adds") or []:
+        out.append({"shape": "text", "point": {"time": stamp_ts(a["bar"]) + 300, "price": a["price"]},
+                    "text": "%s ADD +1 lot (%d of %d) at %s: closed %s %s" % (
+                        "\u25b2" if up else "\u25bc", a["n"], a["max"], "{:,.0f}".format(a["price"]),
+                        "above" if up else "below", ", ".join(a["levels"])),
+                    "overrides": {"color": BLUE, "fontsize": 11, "bold": True}})
+    nx = st.get("add_next")
+    if nx:
+        end = ts(day, nx["by"])
+        if end > upto:
+            out.append({"shape": "trend_line", "point": {"time": upto, "price": nx["price"]},
+                        "point2": {"time": end, "price": nx["price"]},
+                        "overrides": {"linecolor": BLUE, "linewidth": 2, "linestyle": 2}})
+            out.append({"shape": "text", "point": {"time": upto, "price": nx["price"]},
+                        "text": "NEXT ADD: +1 lot on a 5m close %s %s (%s), add %d of %d, by %s%s" % (
+                            nx["close"], "{:,.0f}".format(nx["price"]), nx["level"], nx["n"], nx["max"], nx["by"],
+                            ", once the trade is +%gR" % nx["after_r"] if nx.get("after_r") else ""),
+                        "overrides": {"color": BLUE, "fontsize": 11, "bold": True}})
     return out
 
 

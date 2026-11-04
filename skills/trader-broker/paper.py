@@ -56,7 +56,14 @@ def ticket_lines(order, v):
         "  price      best ask at fill time (plan %s)%s" % (
             N.num(order["limit_price"]), "" if order["mode"] == "live" else "; replay fills at the plan price"),
     ]
-    if order.get("stop_on") == "spot" and order.get("trail"):
+    add = order.get("add") or {}
+    if order.get("add_to"):                                   # an add (pyramid): it has no exit of its own
+        lines[0] = "PAPER ADD (no real money, nothing sent to Dhan)"
+        lines.append("  joins      %s, add %d of %d (the %s candle closed across %s)" % (
+            order["add_to"], add.get("n", 1), add.get("max", 2), add.get("at", "?"), ", ".join(add.get("levels") or [])))
+        lines.append("  stop       none of its own: all lots ride that position's NIFTY stop, now %s (premium ~%s), "
+                     "and go out together" % (N.num(order["spot_stop"]), N.num(order["stop"])))
+    elif order.get("stop_on") == "spot" and order.get("trail"):
         lines.append("  stop       NIFTY touches %s (sold at the bid; premium ~%s)   no resting target (2R reference %s)"
                      % (N.num(order["spot_stop"]), N.num(order["stop"]), N.num(order["target"])))
         how = ("the best NIFTY price since the entry %s %g x ATR(5m)" % (
@@ -136,7 +143,8 @@ def close_position(led, pos, price, when, reason, cfg):
     fees = N.charges(0, price * qty, cfg)
     gross = (price - pos["entry"]) * qty
     pnl = round(gross - pos["entry_charges"] - fees, 2)
-    risk = (pos["entry"] - pos["stop"]) * qty
+    b = pos.get("base") or pos                     # with adds, R is on the first fill's risk
+    risk = (b["entry"] - b["stop"]) * b["qty"]
     trade = dict(pos)
     trade.update({"exit": round(price, 2), "exit_time": N.stamp(when), "reason": reason,
                   "exit_charges": fees, "gross": round(gross, 2), "pnl": pnl,
@@ -203,6 +211,8 @@ def cmd_buy(a, cfg):
                               % (N.num(price), N.money(loss), N.money(cfg["max_loss_per_trade"])))
         if not spot_on and (order["target"] - price) / (price - order["stop"]) < cfg["min_rr"]:
             raise BrokerError("at the ask %s reward:risk is under min_rr %s: re-plan" % (N.num(price), cfg["min_rr"]))
+    if order.get("add_to"):
+        return _fill_add(order, price, when, a.yes.strip(), cfg, v, levels, replay)
     pos = _fill_record(order, price, when, a.yes.strip(), cfg, v)
     pos.update(levels)
     cost = price * pos["qty"] + pos["entry_charges"]
@@ -226,6 +236,51 @@ def cmd_buy(a, cfg):
         print("  Now: start paper.py manage --watch in the background, so the bar the fill landed in is watched too.")
     else:
         print("  Next: paper.py manage --now ... walks the day's bars to the exit.")
+
+
+def merge_add(pos, order, price, when, words, cfg, v, levels):
+    """Join an add (pyramid) order's fill to its open position: one position, one stop, out together.
+    The entry becomes the average premium; the premium 'stop' becomes the expected price at the trade's
+    stop now (so the open risk is the whole position's); the first fill is kept in 'base' for the R, and
+    each add in 'adds'. The position's NIFTY stop, breakeven and trail are left as they were. No I/O."""
+    fees = N.charges(price * order["qty"], 0, cfg)
+    out = dict(pos)
+    out["base"] = pos.get("base") or {"entry": pos["entry"], "stop": pos["stop"], "qty": pos["qty"], "lots": pos["lots"]}
+    qty = pos["qty"] + order["qty"]
+    out.update({"entry": round((pos["entry"] * pos["qty"] + price * order["qty"]) / qty, 2), "qty": qty,
+                "lots": pos["lots"] + order["lots"], "entry_charges": round(pos["entry_charges"] + fees, 2),
+                "stop": levels.get("stop", order["stop"])})
+    add = order.get("add") or {}
+    out["adds"] = list(pos.get("adds") or []) + [{
+        "n": len(pos.get("adds") or []) + 1, "order_id": order["id"], "time": N.stamp(when), "premium": price,
+        "lots": order["lots"], "qty": order["qty"], "charges": fees, "spot": order.get("spot_entry"),
+        "spot_stop": order.get("spot_stop"), "trigger_bar": add.get("trigger_bar"), "levels": add.get("levels"),
+        "approved": {"words": words, "at": N.stamp(N.now_ist()), "risk_at": v["at"]}}]
+    return out, price * order["qty"] + fees
+
+
+def _fill_add(order, price, when, words, cfg, v, levels, replay):
+    with N.ledger_lock(replay):
+        led = N.load_ledger(cfg, replay)
+        pos = next((p for p in led["positions"] if p["pos_id"] == order["add_to"]), None)
+        if not pos:
+            raise BrokerError("position %s is not open any more: nothing to add to" % order["add_to"])
+        if pos["security_id"] != order["contract"]["security_id"]:
+            raise BrokerError("the add is %s, the position holds %s" % (order["contract"]["name"], pos["name"]))
+        if any(x.get("order_id") == order["id"] for x in pos.get("adds") or []):
+            raise BrokerError("order %s is already filled" % order["id"])
+        new, cost = merge_add(pos, order, price, when, words, cfg, v, levels)
+        if cost > led["cash"]:
+            raise BrokerError("paper cash %s is short of %s" % (N.money(led["cash"]), N.money(cost)))
+        led["cash"] = round(led["cash"] - cost, 2)
+        led["positions"] = [new if p["pos_id"] == pos["pos_id"] else p for p in led["positions"]]
+        N.save_ledger(led, replay)
+    a = new["adds"][-1]
+    print("PAPER ADDED to %s: BUY %d x %s @ %s at %s IST (charges %s), add %d" % (
+        new["pos_id"], a["qty"], new["name"], N.num(price), when.strftime("%H:%M:%S"), N.money(a["charges"]), a["n"]))
+    print("  now %d lots = %d qty at an average %s; all on the trade's NIFTY stop (now %s), out together. "
+          "Paper cash now %s." % (new["lots"], new["qty"], N.num(new["entry"]), N.num(order["spot_stop"]), N.money(led["cash"])))
+    return 0
 
 
 def _bar_walk(dh, pos, until, cfg):
@@ -359,7 +414,8 @@ def manage_once(dh, cfg, now, replay, verbose=True):
     for t in closed:
         print("PAPER CLOSED " + trade_line(t), flush=True)
         if not replay:
-            N.notify("Paper %s: %s" % (t["reason"], t["name"]), "sold @ %s, P&L %s" % (N.num(t["exit"]), N.money(t["pnl"])), cfg)
+            N.notify("%s: %s" % (exit_title(t), t["name"]), "paper: sold @ %s, P&L %s" % (N.num(t["exit"]), N.money(t["pnl"])),
+                     cfg)
     if verbose and not replay:
         for pos in still:
             q = marks.get(pos["pos_id"]) or {}
@@ -370,6 +426,16 @@ def manage_once(dh, cfg, now, replay, verbose=True):
                     "no target" if pos.get("trail") else "target %s" % N.num(pos["target"]),
                     N.money(((q.get("bid") or q["ltp"]) - pos["entry"]) * pos["qty"])), flush=True)
     return closed, still
+
+
+def exit_title(t):
+    """The exit alert in the sweep day's words (stages.py): BOOK PROFIT or CLOSE TRADE, and why."""
+    if t["reason"] == "stop":
+        return "CLOSE TRADE · SL hit"
+    if t["reason"] == "breakeven":
+        return "CLOSE TRADE · breakeven"
+    why = {"trail": "trailing stop", "target": "target", "time": "15:15"}.get(t["reason"], t["reason"])
+    return ("BOOK PROFIT · " if t["pnl"] > 0 else "CLOSE TRADE · ") + why
 
 
 def stop_reason(pos, state):

@@ -12,6 +12,9 @@ endpoint. Paper fills, positions and P&L live in local JSON files.
     python3 niftyopt.py token --set        # paste a new token (hidden input) into ~/.dhan/credentials.json
     python3 niftyopt.py market [--now T]   # NSE open or closed, next open, today's expiry
     python3 niftyopt.py config [key=value ...]   # show or change your rules
+    python3 niftyopt.py telegram --set     # your Telegram bot (token from @BotFather, hidden input): every alert
+                                           # also goes to your chat; ~/.telegram/credentials.json (chmod 600)
+    python3 niftyopt.py telegram --test    # send a test message
 
 Files
   credentials   $DHAN_CLIENT_ID / $DHAN_ACCESS_TOKEN, else ~/.dhan/credentials.json
@@ -27,6 +30,7 @@ import datetime
 import fcntl
 import getpass
 import hashlib
+import html
 import json
 import math
 import os
@@ -34,6 +38,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # ------------------------------------------------------------------ constants
@@ -64,6 +69,7 @@ GAP = {"quote": 1.05, "chain": 3.05, "data": 0.21, "auth": 1.0}   # seconds betw
 
 HOME = os.path.expanduser(os.environ.get("NIFTY_TRADER_HOME") or "~/dayT/trader")
 CRED_FILE = os.path.expanduser(os.environ.get("DHAN_CREDENTIALS") or "~/.dhan/credentials.json")
+TG_FILE = os.path.expanduser(os.environ.get("TELEGRAM_CREDENTIALS") or "~/.telegram/credentials.json")
 
 DEFAULTS = {
     "capital": 200000,            # paper account starting cash, ₹
@@ -97,6 +103,11 @@ DEFAULTS = {
     "sweep_stop_floor": 0.07,     # sweeps: the stop at least max(sweep_stop_floor_pts, this x daily ATR) from the
     "sweep_stop_floor_pts": 15,   # entry (the frozen rule: 0.10 and 20)
     "sweep_max_stop": 40,         # sweeps: no setup if the NIFTY stop is more than this many points away; 0 = no limit
+    "sweep_pyramid": "level",     # sweeps: add 1 lot when a 5-min close crosses PDH / PDL / PDC / PWH / PWL or a round
+                                  # 100 in the trade's direction (pyramid.py); "off" = never add
+    "sweep_pyramid_max": 2,       # sweeps: at most this many adds to one trade (1 lot each, all on the trade's stop)
+    "sweep_pyramid_after_r": 0,   # sweeps: adds only once the trade has gone this many R (1 = after breakeven); 0 = any time
+    "sweep_pyramid_lots": 1,      # sweeps, while sweep_pyramid is on: lots for the entry and for each add (tested: 1 + 1 + 1)
     "flat_by": "15:15",
     "min_premium": 20,
     "max_spread_pct": 3.0,        # (ask - bid) / mid, %
@@ -108,6 +119,7 @@ DEFAULTS = {
     "stamp_buy_pct": 0.003,
     "gst_pct": 18,
     "notify": True,               # macOS notification when an alert rings
+    "notify_telegram": True,      # the same alert to your Telegram chat (niftyopt.py telegram sets it up)
     # the playbook (entry --setup pdh): Setups A / B at the prior day's levels
     "levels": "body",             # PDH / PDL at the prior day's candle body, or "wick"
     "pdh_min_range": 40,          # no-trade day if PDH - PDL is narrower (points); 0 = off
@@ -1377,9 +1389,12 @@ def day_stats(led, day):
 
 # ------------------------------------------------------------------ CLI
 
-def notify(title, message, cfg=None):
+def notify(title, message, cfg=None, photo=None):
+    """An alert: the terminal bell, a macOS notification, and the same text to your Telegram chat
+    (with `photo`, a picture file, when given). Never raises."""
+    cfg = cfg or DEFAULTS
     sys.stdout.write("\a")
-    if (cfg or DEFAULTS).get("notify") and sys.platform == "darwin":
+    if cfg.get("notify") and sys.platform == "darwin":
         try:
             import subprocess
             script = 'display notification %s with title %s sound name "Glass"' % (
@@ -1387,6 +1402,129 @@ def notify(title, message, cfg=None):
             subprocess.run(["osascript", "-e", script], timeout=5, capture_output=True)
         except Exception:
             pass
+    if cfg.get("notify_telegram", True):
+        telegram(title, message, photo)
+
+
+# ------------------------------------------------------------------ Telegram (your own bot, one chat)
+
+TG_MARK = (("BUY NOW", "🟢"), ("SELL NOW", "🔴"), ("PLANNING", "🟡"), ("PLAN CANCELLED", "⚪️"), ("PLAN CHANGED", "🔄"),
+           ("ADD NOW", "➕"), ("MOVE SL", "🛡"), ("BOOK PROFIT", "💰"), ("CLOSE TRADE", "🛑"))
+
+
+def telegram_creds():
+    """{'bot_token', 'chat_id', ...} from ~/.telegram/credentials.json, or None (not set up, or fixtures/tests)."""
+    if os.environ.get("DHAN_FIXTURES") or not os.path.exists(TG_FILE):
+        return None
+    try:
+        with open(TG_FILE) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return d if d.get("bot_token") else None
+
+
+def save_telegram(d):
+    os.makedirs(os.path.dirname(TG_FILE), mode=0o700, exist_ok=True)
+    old = os.umask(0o077)
+    try:
+        tmp = TG_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f, indent=2)
+        os.replace(tmp, TG_FILE)
+    finally:
+        os.umask(old)
+    os.chmod(TG_FILE, 0o600)
+
+
+def _tg(creds, method, fields, photo=None, timeout=10):
+    """One Telegram Bot API call -> its 'result'. The token never appears in an error message."""
+    url = "https://api.telegram.org/bot%s/%s" % (creds["bot_token"], method)
+    if photo:
+        bound = "----nifty%d" % int(time.time() * 1000)
+        parts = []
+        for k, v in fields.items():
+            parts.append(('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (bound, k, v)).encode())
+        with open(photo, "rb") as f:
+            img = f.read()
+        parts.append(('--%s\r\nContent-Disposition: form-data; name="photo"; filename="%s"\r\n'
+                      'Content-Type: image/png\r\n\r\n' % (bound, os.path.basename(photo))).encode() + img + b"\r\n")
+        parts.append(("--%s--\r\n" % bound).encode())
+        req = urllib.request.Request(url, data=b"".join(parts),
+                                     headers={"Content-Type": "multipart/form-data; boundary=%s" % bound})
+    else:
+        req = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            why = json.load(e).get("description")
+        except Exception:
+            why = None
+        raise NiftyError("Telegram %s: HTTP %s %s" % (method, e.code, why or ""))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise NiftyError("Telegram %s: %s" % (method, getattr(e, "reason", e)))
+    if not d.get("ok"):
+        raise NiftyError("Telegram %s: %s" % (method, d.get("description")))
+    return d["result"]
+
+
+def telegram_text(title, message):
+    mark = next((m for k, m in TG_MARK if title.startswith(k)), "🔔")
+    return "%s <b>%s</b>\n%s" % (mark, html.escape(title), html.escape(message))
+
+
+def telegram(title, message, photo=None, creds=None):
+    """Send an alert to your Telegram chat. True when sent; False when not set up or it failed (logged, never raised)."""
+    c = creds or telegram_creds()
+    if not c or not c.get("chat_id"):
+        return False
+    text = telegram_text(title, message)
+    try:
+        if photo and os.path.exists(photo):
+            _tg(c, "sendPhoto", {"chat_id": c["chat_id"], "caption": text[:1024], "parse_mode": "HTML"}, photo, timeout=30)
+        else:
+            _tg(c, "sendMessage", {"chat_id": c["chat_id"], "text": text[:4096], "parse_mode": "HTML",
+                                   "disable_web_page_preview": "true"})
+        return True
+    except NiftyError as e:
+        sys.stderr.write("%s\n" % e)
+        return False
+
+
+def _cmd_telegram(a):
+    c = telegram_creds() or {}
+    if a.set:
+        tok = getpass.getpass("Telegram bot token from @BotFather (hidden): ").strip()
+        if not tok:
+            raise NiftyError("nothing saved")
+        c = {"bot_token": tok}
+    if not c.get("bot_token"):
+        raise NiftyError("no Telegram bot yet: make one with @BotFather, then run: python3 niftyopt.py telegram --set")
+    me = _tg(c, "getMe", {})
+    c["bot_username"] = me.get("username")
+    if a.set or not c.get("chat_id"):
+        chats = {}
+        for u in _tg(c, "getUpdates", {}):
+            ch = (u.get("message") or u.get("edited_message") or {}).get("chat") or {}
+            if ch.get("type") == "private":
+                chats[ch["id"]] = ch.get("first_name") or ch.get("username") or ""
+        if len(chats) == 1:
+            c["chat_id"] = next(iter(chats))
+        elif len(chats) > 1:
+            raise NiftyError("several people have messaged @%s; keep the bot to yourself and try again" % me.get("username"))
+        save_telegram(c)
+        if not c.get("chat_id"):
+            print("Saved the bot @%s to %s (chmod 600), but it has no chat yet: open @%s in Telegram, tap Start, "
+                  "send any message, and run this again." % (me.get("username"), TG_FILE, me.get("username")))
+            return
+    save_telegram(c)
+    print("Telegram: bot @%s, chat %s, saved in %s" % (c["bot_username"], c["chat_id"], TG_FILE))
+    if a.test or a.set:
+        ok = telegram("NIFTY desk connected", "Your NIFTY paper alerts will come here: PLANNING, BUY / SELL NOW, "
+                      "PLAN CANCELLED, ADD NOW, SL to breakeven, BOOK PROFIT / CLOSE TRADE. Paper only.", creds=c)
+        print("test message %s" % ("sent" if ok else "NOT sent"))
 
 
 def _cmd_token(a):
@@ -1474,6 +1612,14 @@ def _cmd_config(a):
             raise NiftyError("sweep_trail_atr must be a number above 0 (ATRs behind the best price)")
         if k == "sweep_trail_buffer" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0):
             raise NiftyError("sweep_trail_buffer must be points (a number), 0 or more")
+        if k == "sweep_pyramid" and val not in ("level", "off"):
+            raise NiftyError("sweep_pyramid must be level or off")
+        if k == "sweep_pyramid_max" and not (isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 5):
+            raise NiftyError("sweep_pyramid_max must be a whole number of adds, 1 to 5")
+        if k == "sweep_pyramid_lots" and not (isinstance(val, int) and not isinstance(val, bool) and val >= 1):
+            raise NiftyError("sweep_pyramid_lots must be a whole number of lots, 1 or more")
+        if k == "sweep_pyramid_after_r" and not (isinstance(val, (int, float)) and not isinstance(val, bool) and 0 <= val <= 3):
+            raise NiftyError("sweep_pyramid_after_r must be R between 0 (any time) and 3")
         if k == "sweep_exit" and val not in ("trail", "target"):
             raise NiftyError("sweep_exit must be trail or target")
         if k == "sweep_overlap" and val not in ("stronger", "all"):
@@ -1503,9 +1649,12 @@ def main(argv=None):
     m.add_argument("--no-network", action="store_true")
     c = sub.add_parser("config")
     c.add_argument("set", nargs="*")
+    g = sub.add_parser("telegram", help="your Telegram bot for alerts: --set saves its token, --test sends a message")
+    g.add_argument("--set", action="store_true")
+    g.add_argument("--test", action="store_true")
     a = ap.parse_args(argv)
     try:
-        {"token": _cmd_token, "market": _cmd_market, "config": _cmd_config}[a.cmd](a)
+        {"token": _cmd_token, "market": _cmd_market, "config": _cmd_config, "telegram": _cmd_telegram}[a.cmd](a)
     except NiftyError as e:
         print("error: %s" % e, file=sys.stderr)
         return 1

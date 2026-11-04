@@ -8,8 +8,9 @@
     python3 sweepday.py schedule-status
 
 What it does on its own: draws the liquidity map on the TradingView "Claude " layout, redraws it
-after every closed 5-minute bar (sweeps, held breaks, paper positions), notifies on tradeable
-sweeps, settles open PAPER positions at their stop, target or flat-by (it never opens one), and
+after every closed 5-minute bar (sweeps, held breaks, paper positions), notifies each trade stage
+(stages.py: PLANNING LONG / SHORT ENTRY, PLAN CANCELLED, BUY NOW / SELL NOW, ADD NOW, MOVE SL TO
+BREAKEVEN, BOOK PROFIT, CLOSE TRADE), settles open PAPER positions at their stop, target or flat-by (it never opens one), and
 writes an end-of-day summary with a picture of the session. Taking a trade stays in Claude,
 after your yes (/trader-sweep-day). Never a real order.
 """
@@ -27,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "trader-analysis"), os.path.join(HERE, "..", "..", "lib")]
 import niftyopt as N  # noqa: E402
 import liquidity as L  # noqa: E402
+import stages as ST  # noqa: E402
 import tvdraw as TV  # noqa: E402
 
 LABEL = "com.dayt.trader-sweepday"
@@ -129,7 +131,7 @@ def end_of_day(cfg, o, day, replay=False, picture=True):
     msg = "%d sweeps (%d with a setup), %d held breaks; %d paper trades, %s" % (
         len(sweeps), sum(1 for e in sweeps if "none" not in e["setup"]), len(taken), len(trades), N.money(pnl))
     if not replay:
-        N.notify("NIFTY sweep day done", msg, cfg)
+        N.notify("NIFTY sweep day done", msg, cfg, photo=pic)      # Telegram gets the session picture too
     log("end of day: %s; summary %s" % (msg, path))
     return path
 
@@ -173,6 +175,33 @@ def take_replay(cfg, d, o, now, words):
     return chain("paper", "buy", "--yes", words)[0] == 0
 
 
+def take_replay_add(cfg, d, o, now, words):
+    """An add (pyramid.py) on a past day, through the same skills: add -> exit -> budget (1 lot) -> risk -> fill."""
+    a = o["add_now"]
+    log("  ADD %d of %d to the %s %s: the %s candle closed %s %s across %s" % (
+        a["n"], a["max"], a["sweep_at"], a["dir"], a["at"], "above" if a["dir"] == "long" else "below", N.num(a["price"]),
+        ", ".join(a["levels"])))
+    try:
+        out = L.make_add(d, o, cfg, now, True)
+    except N.NiftyError as e:
+        log("    add| refused: %s" % e)
+        return False
+    for line in out.splitlines():
+        log("    add| " + line)
+    st = next(e["setup"] for e in o["events"] if e["kind"] == "sweep" and e["bar"] == a["bar"] and e["side"] == a["side"])
+    trail = L.T.args(st) if st.get("exit_model") == "trail" else []
+    if chain("exit", "--stop", "spot", "--spot-stop", "%.2f" % a["stop_now"], "--target-r", "2", *trail)[0] != 0:
+        return False
+    if chain("size", "--lots", "1")[0] != 0:
+        return False
+    if chain("risk")[0] != 0:
+        log("  risk BLOCKED the add")
+        return False
+    chain("paper", "ticket")
+    log("  yes (replay, your words): %r" % words)
+    return chain("paper", "buy", "--yes", words)[0] == 0
+
+
 def replay_day(cfg, day, start, words, draw=True):
     """One past session through the job's loop, bar by bar, with the trade chain on each tradeable sweep."""
     hist = L.cached_history()
@@ -191,7 +220,7 @@ def replay_day(cfg, day, start, words, draw=True):
                                               ", ".join(L.zone_text(z)[0] for z in o["ssl"][:3])))
         if draw and tv_ok:
             log("drew the pre-open map: %s" % L.draw_quietly(o, cfg, True))
-    seen = set()
+    seen, stg = set(), ST.Stages()
     for b in hist[day]:
         now = b["t"] + STEP
         if now <= t0:
@@ -200,10 +229,15 @@ def replay_day(cfg, day, start, words, draw=True):
         o, _ = L.read(d, cfg)
         for title, msg, ring in L.new_events(o, seen):
             log("%s %s: %s" % ("RING" if ring else "    ", title, msg))
+        for title, msg in stg.step(o, ST.taken_bars(N.load_ledger(cfg, True))):
+            log("STAGE %s: %s" % (title, msg))                  # a replay logs its alerts, never sends them
         if N.load_ledger(cfg, True)["positions"]:
             chain("paper", "manage", "--now", N.stamp(now))
         if o["now"] and o["now"]["sweep_at"] == b["t"].strftime("%H:%M") and not N.load_ledger(cfg, True)["positions"]:
             take_replay(cfg, d, o, now, words)
+        a = o.get("add_now")
+        if a and a["add_bar"] == N.stamp(b["t"]) and L.held_for(N.load_ledger(cfg, True), a):
+            take_replay_add(cfg, d, o, now, words)
         if draw and tv_ok:
             r = L.draw_quietly(o, cfg, True)
             if r and not r.get("skipped"):
@@ -254,6 +288,7 @@ def _day(a):
     until = min(N.parse_hhmm(a.until), N.CLOSE)
     once = Once(cfg)
     seen, last_bar, preopen_drawn, last_o, last_trend = set(), None, False, None, None
+    stg = ST.Stages()
     catch_up = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP   # started late: a restart, or the Mac woke
     log("sweep day started; watching until %s IST" % until.strftime("%H:%M"))
     while True:
@@ -300,17 +335,23 @@ def _day(a):
                 if o["bias"]["on"] and o["bias"]["text"] != last_trend:
                     last_trend = o["bias"]["text"]
                     log("trend: %s" % last_trend)
-                if catch_up:                                     # log what came before, ring only a setup still live
-                    n = o["now"]
-                    old = [e for e in o["events"]
+                if catch_up:                                     # log what came before, ring only a setup / add still live
+                    n, a = o["now"], o.get("add_now")
+                    old = [L.without_add(e, a) for e in o["events"]
                            if not (n and e["kind"] == "sweep" and e["bar"] == n["bar"] and e["side"] == n["side"])]
                     for title, msg, _ in L.new_events(dict(o, events=old), seen):
                         log("    (earlier today) %s: %s" % (title, msg))
+                    stg.seed(o)                                  # what already happened is not alerted again
                     catch_up = False
+                alerts = stg.step(o, ST.taken_bars(N.load_ledger(cfg)))
+                cancelled = any(t == "PLAN CANCELLED" for t, _ in alerts)
                 for title, msg, ring in L.new_events(o, seen):
-                    log("%s %s: %s" % (">>>" if ring else "   ", title, msg))
-                    if ring:
-                        N.notify(title, msg + " Take it in Claude: /trader-sweep-day", cfg)
+                    log("    %s: %s" % (title, msg))
+                    if ring and "break held" in title and not cancelled:  # a strong pool's held break, not already
+                        N.notify(title, msg, cfg)                         # told as a cancelled plan
+                for title, msg in alerts:
+                    log(">>> %s: %s" % (title, msg))
+                    N.notify(title, msg, cfg)
                 settle_paper(cfg)
                 if tv_ok:
                     r = L.draw_quietly(o, cfg)

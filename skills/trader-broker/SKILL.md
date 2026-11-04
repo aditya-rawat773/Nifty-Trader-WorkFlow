@@ -69,6 +69,15 @@ managed by `manage` without another yes, like a resting bracket order:
   spot (breakeven) from the next bar; flat at 14:00. `positions` shows the
   current stop. Losses and wins feed the win-gate in `/trader-risk`.
 
+**Adds** (an order with `add_to`, from `/trader-liquidity add`, sized 1 lot and
+PASSed by `/trader-risk`) go through the same ticket ("PAPER ADD … joins P…")
+and the same yes. `buy` then joins the lot to that open position instead of
+opening a new one: the entry becomes the average premium, the premium stop the
+expected price at the trade's NIFTY stop now, and the add is listed in `adds`.
+The position's NIFTY stop, breakeven and trail stay as they were, so every lot
+goes out together. The journal keeps one trade; its R is on the first fill's
+risk (`base`).
+
 A manual `close` needs the user's yes. Getting out is never blocked. Every
 ledger change happens under a file lock, so a background `manage --watch` and
 a new `buy` never overwrite each other.
