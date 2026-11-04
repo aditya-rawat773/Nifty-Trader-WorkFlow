@@ -1510,13 +1510,12 @@ class Liquidity(unittest.TestCase):
                   "day_hl": (22600, 22800), "research": research}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(report)
-        self.assertEqual(len(shapes), 4)
-        self.assertEqual(shapes[1]["shape"], "text")
-        self.assertIn("10:25 · LS 001/003", shapes[1]["text"])
-        self.assertEqual([s["point"]["price"] for s in shapes[2:]], [22720, 22702])
-        self.assertTrue(all(s["point"]["time"] == chart.stamp_ts(at("10:25").isoformat()) for s in shapes[2:]))
-        self.assertEqual(shapes[2]["overrides"]["linecolor"], chart.GREEN)
-        self.assertEqual(shapes[3]["overrides"]["linestyle"], 2)
+        self.assertEqual(len(shapes), 3)
+        self.assertEqual(shapes[1]["text"], "Quant CE confirmed · 22,720.00")
+        self.assertEqual([s["point"]["price"] for s in shapes[1:]], [22720, 22702])
+        self.assertTrue(all(s["point"]["time"] == chart.stamp_ts(at("10:25").isoformat()) for s in shapes[1:]))
+        self.assertEqual(shapes[1]["overrides"]["linecolor"], chart.GREEN)
+        self.assertEqual(shapes[2]["overrides"]["linestyle"], 2)
         with mock.patch.object(chart, "LAYOUT", "/chart/another-layout/"):
             self.assertEqual(chart.research_shapes(report), [])
 
@@ -1552,8 +1551,9 @@ class Liquidity(unittest.TestCase):
             sd.notify_research(CFG, pending, at("10:21"), chart_drawn=True)
             sd.notify_research(CFG, pending, at("10:21"), chart_drawn=True)
             self.assertEqual(send.call_count, 1)
-            self.assertEqual(send.call_args.args[0], "QUANT RESEARCH · PLANNING LONG (CE)")
-            self.assertIn("close above 22,720.00 by 10:50 IST", send.call_args.args[1])
+            self.assertEqual(send.call_args.args[0], "NIFTY 50 · QUANT WATCH · LONG (CE)")
+            self.assertIn("Trigger · Close above 22,720.00\nInvalidation · Low below 22,703.00\n"
+                          "Valid through · 10:50 IST", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "planning.png")
             self.assertEqual(snap.call_args.kwargs["through"], "10:55")
             self.assertEqual(snap.call_args.kwargs["since"], "09:15")
@@ -1562,8 +1562,9 @@ class Liquidity(unittest.TestCase):
             sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
             sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
             self.assertEqual(send.call_count, 2)
-            self.assertEqual(send.call_args.args[0], "QUANT RESEARCH · CONFIRMED LONG (CE)")
-            self.assertIn("LS-001 · LS-003", send.call_args.args[1])
+            self.assertEqual(send.call_args.args[0], "NIFTY 50 · QUANT CONFIRMED · LONG (CE)")
+            self.assertIn("Confirming close · 22,726.10", send.call_args.args[1])
+            self.assertIn("Watch opened · 10:20 IST\nVariants · LS-001 / LS-003", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "confirmed.png")
             self.assertEqual(snap.call_count, 2)
             self.assertEqual(snap.call_args.kwargs["through"], "10:40")
@@ -1598,7 +1599,8 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(chart.research_shapes(dict(o, research=dict(screen, pending=[]))), shapes[:1])
             sd.notify_research(CFG, screen, at("10:21"), chart_drawn=True)
             send.assert_called_once()
-            self.assertEqual(send.call_args.args[0], "QUANT RESEARCH · PLANNING SHORT (PE)")
+            self.assertEqual(send.call_args.args[0], "NIFTY 50 · QUANT WATCH · SHORT (PE)")
+            self.assertIn("Trigger · Close below 22,703.00\nInvalidation · High above 22,720.00", send.call_args.args[1])
             self.assertIsNone(send.call_args.kwargs["photo"])
 
     def test_research_eod_failure_does_not_raise(self):

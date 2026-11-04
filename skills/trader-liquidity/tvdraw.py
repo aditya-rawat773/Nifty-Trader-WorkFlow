@@ -75,7 +75,7 @@ def research_confirmed_lines(setup):
     end = confirmed + 600
     return [{"shape": "trend_line", "point": {"time": confirmed, "price": price},
              "point2": {"time": end, "price": price}, "text": text,
-             "overrides": {"linecolor": color, "textcolor": color, "linewidth": width, "linestyle": style,
+             "overrides": {"linecolor": color, "textcolor": "#e2e8f0", "linewidth": width, "linestyle": style,
                            "showLabel": True, "fontsize": 12}}
             for price, text, color, width, style in (
                 (setup["trigger"], "Quant %s confirmed · %s" % (side, N.num(setup["trigger"])),
@@ -92,7 +92,7 @@ def research_shapes(o):
     options = {"color": "#a78bfa", "fontsize": 10, "bold": True}
     summary_price = hi + max(4, (hi - lo) * 0.12)
     shapes = [{"shape": "text", "point": {"time": ts(o["session"], "09:15"), "price": round(summary_price, 2)},
-               "text": review["caption"], "overrides": options}]
+               "text": review["caption"].split("\n", 1)[0], "overrides": options}]
     for setup in review.get("pending", ()):
         short = setup["side"] == "PE"
         trigger, invalidation = setup["trigger"], setup["invalidation"]
@@ -104,7 +104,7 @@ def research_shapes(o):
         box["overrides"]["horzLabelsAlign"] = "center"
         shapes.append(box)
     confirmations = review["confirmations"]
-    for signal in confirmations[-8:]:
+    for signal in confirmations[-8:-2]:
         variants = "/".join(name.removeprefix("LS-") for name in signal["variants"])
         shapes.append({"shape": "text", "point": {"time": stamp_ts(signal["candle"]), "price": signal["price"]},
                        "text": f"Research {signal['side']} · {signal['known']} · LS {variants}", "overrides": options})

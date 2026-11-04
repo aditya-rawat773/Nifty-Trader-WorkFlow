@@ -178,25 +178,40 @@ class LiveResearch:
 def research_messages(screen):
     through = screen["through"]
     stamp = through.isoformat()
+    session = through.strftime("%d %b %Y")
     for plan in screen.get("pending", ()):
         if plan["sweep_known_at"] != stamp:
             continue
-        bullish = plan["side"] == "CE"
-        title = "QUANT RESEARCH · PLANNING %s (%s)" % ("LONG" if bullish else "SHORT", plan["side"])
-        text = ("NIFTY 5m close %s %s by %s IST. Sweep invalidates %s %s. Swept pool %s. Spot research." %
-                ("above" if bullish else "below", N.num(plan["trigger"]), N.now_ist(plan["deadline"]).strftime("%H:%M"),
-                 "below" if bullish else "above", N.num(plan["invalidation"]), N.num(plan["pool"])))
-        yield title, text, "planning", plan["side"]
+        side = plan["side"]
+        long = side == "CE"
+        title = f"NIFTY 50 · QUANT WATCH · {'LONG' if long else 'SHORT'} ({side})"
+        deadline = N.now_ist(plan["deadline"])
+        text = "\n".join((
+            f"{session} · {through:%H:%M} IST · 5-minute spot",
+            "",
+            f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}",
+            f"Invalidation · {'Low below' if long else 'High above'} {N.num(plan['invalidation'])}",
+            f"Valid through · {deadline:%H:%M} IST",
+            f"Swept level · {N.num(plan['pool'])}",
+        ))
+        yield title, text, "planning", side
     for signal in screen["confirmations"]:
         if signal["confirmed_at"] != stamp:
             continue
-        bullish = signal["side"] == "CE"
-        title = "QUANT RESEARCH · CONFIRMED %s (%s)" % ("LONG" if bullish else "SHORT", signal["side"])
-        text = ("NIFTY closed %s at %s IST, %s trigger %s. Setup %s IST. Structure stop reference %s. %s." %
-                (N.num(signal["price"]), signal["known"], "above" if bullish else "below", N.num(signal["trigger"]),
-                 N.now_ist(signal["sweep_known_at"]).strftime("%H:%M"), N.num(signal["stop"]),
-                 " · ".join(signal["variants"])))
-        yield title, text, "confirmed", signal["side"]
+        side = signal["side"]
+        long = side == "CE"
+        title = f"NIFTY 50 · QUANT CONFIRMED · {'LONG' if long else 'SHORT'} ({side})"
+        opened = N.now_ist(signal["sweep_known_at"])
+        text = "\n".join((
+            f"{session} · {through:%H:%M} IST · 5-minute spot",
+            "",
+            f"Confirming close · {N.num(signal['price'])}",
+            f"Trigger · Close {'above' if long else 'below'} {N.num(signal['trigger'])}",
+            f"Structure stop reference · {N.num(signal['stop'])}",
+            f"Watch opened · {opened:%H:%M} IST",
+            f"Variants · {' / '.join(signal['variants'])}",
+        ))
+        yield title, text, "confirmed", side
 
 
 def notify_research(cfg, screen, now, *, chart_drawn=False):
