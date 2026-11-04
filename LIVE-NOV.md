@@ -1,11 +1,10 @@
-# Live trial: 2 Nov – 2 Dec 2026 (branch `live_nov`)
+# November 2026 paper workflow (branch `live/November`)
 
-One month of paper trading on the liquidity-sweep workflow (`/trader-sweep-day`) with the rules below, unchanged.
-Paper only: every fill waits for the user's yes and goes to the local ledger; nothing reaches Dhan.
+The user ended the November rule freeze on 4 November. Use the active paper workflow and record the effective date of any future strategy change so the December review can separate rule versions. Each paper fill still requires the user's explicit yes and goes to the local ledger.
 
-## The rules, frozen
+## Starting rules on 2 November
 
-The code is this branch as of its first commit; the user's config (`~/dayT/trader/config.json`) holds three rules
+At the start of the trial, the user's config (`~/dayT/trader/config.json`) holds three rules
 that differ from the code defaults: `no_entries_after` 15:00, `sweep_max_stop` 40, **`sweep_bias` off**.
 Check them any time with `python3 ~/.claude/skills/trader-budget/size.py rules`.
 
@@ -21,8 +20,7 @@ Check them any time with `python3 ~/.claude/skills/trader-budget/size.py rules`.
 | size | 1 lot entry + 1 lot per add (`sweep_pyramid_lots`); max loss ₹4,000 a trade, ₹8,000 a day, 3 trades a day |
 | entry window | 09:30 – 15:00 |
 
-Don't change these during the month. A fix that changes no rule (a crash, a wrong label) is fine; anything that
-changes which setups appear, how they're sized or how they exit waits for the review.
+Quant Research runs during market hours on completed five-minute spot candles. Its TradingView labels and Telegram confirmations are research observations. Paper decisions use the existing ticket chain.
 
 ## What the backtest says to expect
 

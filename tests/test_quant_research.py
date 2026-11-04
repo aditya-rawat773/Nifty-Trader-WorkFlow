@@ -13,6 +13,7 @@ from quant_research.experiments.runner import experiment, main
 from quant_research.levels import Frames, ZoneBook, ZoneRules, level
 from quant_research.models import Bar, Contract, Quote, Session, STEP
 from quant_research.records import Records, canonical
+from quant_research.review import IntradayScreen, session_screen
 from quant_research.statistics import folds, intervals, paired
 from quant_research.strategy import Candidate, Signal, SweepRules, Sweeps, VARIANTS, as_pool, filter_signal, opposing_space
 
@@ -246,6 +247,36 @@ class Experiment(unittest.TestCase):
             record = Records(root).read(artifact.parent.name)
             self.assertIn("historical_contract_master_missing", record["data_quality"]["blockers"])
             self.assertEqual(record["results"]["full"], {})
+
+    def test_intraday_screen_waits_for_close_and_matches_completed_replay(self):
+        previous_day = DAY - timedelta(days=1)
+        previous = Session(previous_day, OPEN - timedelta(days=1), SESSION.closes - timedelta(days=1))
+        prior = tuple(Bar(at, 102, 110, 100, 102) for at in previous.starts())
+        current = [bar(i, 103, 100, 102) for i in range(75)]
+        current[1] = bar(1, 103, 98, 101)
+        current[2] = bar(2, 106, 101, 105)
+        data = replace(fixture(spot=tuple(current)), sessions=(previous, SESSION, FUTURE),
+                       spot={previous_day: prior, DAY: tuple(current)})
+        live = IntradayScreen(data, DAY)
+        raw = [b.as_ta() for b in current]
+        before = live.update(current[2].end - timedelta(seconds=1), raw)
+        self.assertEqual(before["through"], current[1].end)
+        self.assertEqual(before["candidates"], 1)
+        self.assertFalse(before["confirmations"])
+        after = live.update(current[2].end, raw)
+        self.assertEqual(after["confirmations"][0]["known"], "09:30")
+        self.assertFalse(after["complete"])
+        self.assertEqual(live.update(current[2].end, raw), after)
+        revised = list(raw)
+        revised[0] = dict(revised[0], h=104)
+        with self.assertRaisesRegex(ValueError, "revised"):
+            live.update(current[2].end, revised)
+        with self.assertRaisesRegex(ValueError, "gap"):
+            live.update(current[3].end, raw[:2] + raw[3:])
+        result = live.update(SESSION.closes, raw)
+        self.assertTrue(result.pop("complete"))
+        self.assertEqual(result.pop("through"), SESSION.closes)
+        self.assertEqual(result, session_screen(data, DAY))
 
     def test_walk_forward_boundaries(self):
         windows, holdout = folds(date(2024, 11, 4), DAY)

@@ -28,111 +28,152 @@ def period_keys(day):
     return monday, month
 
 
+class SpotReplay:
+    """Shared historical context for replay and the current live session."""
+
+    def __init__(self, dataset, sweep_rules, zone_rules, *, boundary_pools=False):
+        self.sweep_rules = sweep_rules
+        self.zone_rules = zone_rules
+        self.boundary_pools = boundary_pools
+        self.weeks, self.months = defaultdict(list), defaultdict(list)
+        self.previous = None
+        coverage = dataset.provenance.get("calendar_coverage")
+        self.calendar_start = coverage[0] if coverage else None
+        self.ranges = deque(maxlen=14)
+
+    def period_levels(self, periods, current, prior, kind, opens):
+        groups = periods.get(prior, ())
+        if (not periods[current] and self.calendar_start and self.calendar_start <= prior.isoformat()
+                and groups and all(groups)):
+            return extremes(kind, [bar for group in groups for bar in group], opens)
+        return ()
+
+    def begin(self, session, keep_history=False):
+        return OpenSession(self, session, keep_history)
+
+    def advance(self, dataset, session, keep_history=False):
+        if not dataset.complete(session):
+            week, month = period_keys(session.day)
+            self.weeks[week].append(None)
+            self.months[month].append(None)
+            self.previous = None
+            self.ranges.clear()
+            return None
+        current = self.begin(session, keep_history)
+        for bar in dataset.session_bars(session):
+            current.observe(bar)
+        return current.finish()
+
+
+class OpenSession:
+    def __init__(self, replay, session, keep_history):
+        self.replay = replay
+        self.session = session
+        self.keep_history = keep_history
+        self.week, self.month = period_keys(session.day)
+        self.atr = mean(replay.ranges) if replay.ranges else 1
+        self.frames = Frames(session)
+        self.sweeps = Sweeps(replay.sweep_rules)
+        self.book = replay.previous[1] if replay.previous is not None else ZoneBook(replay.zone_rules)
+        self.book.keep_history = keep_history
+        self.book.history.clear()
+        self.book.events.clear()
+        self.baseline = (tuple((session.opens, z) for z in self.book.current.values() if z.status != "expired")
+                         if keep_history else ())
+        self.book.expire(session.opens)
+        self.bars = []
+        self.levels = []
+        self.recent_moves = deque(maxlen=12)
+        if replay.previous is not None:
+            prior = replay.previous[0]
+            self.levels.extend(extremes("PD", prior, prior[-1].end))
+        self.levels.extend(replay.period_levels(replay.weeks, self.week, self.week - timedelta(days=7),
+                                                "PW", session.opens))
+        self.levels.extend(replay.period_levels(replay.months, self.month, (self.month - timedelta(days=1)).replace(day=1),
+                                                "PM", session.opens))
+        round_step = replay.zone_rules.round_step
+        if round_step and replay.previous is not None:
+            close = replay.previous[0][-1].c
+            center = round(close / round_step)
+            for offset in range(-2, 3):
+                price = (center + offset) * round_step
+                self.levels.append(level("round", "support" if price <= close else "resistance",
+                                         "5m", price, session.opens, session.opens))
+        for item in self.levels:
+            self.book.add(replace(item, known_at=session.opens), self.atr)
+            if item.source in ("PDH", "PDL"):
+                self.sweeps.add(as_pool(item, session.closes))
+
+    def observe(self, bar):
+        self.bars.append(bar)
+        book, sweeps, replay = self.book, self.sweeps, self.replay
+        regime = "unclassified"
+        if len(self.recent_moves) == self.recent_moves.maxlen and replay.ranges:
+            volatility = "high_vol" if sum(self.recent_moves) > 2 * self.atr else "normal_vol"
+            trend = bar.o - self.bars[0].o
+            direction = "up" if trend > self.atr else "down" if trend < -self.atr else "range"
+            regime = f"{volatility}/{direction}"
+
+        def pre_sweep_zones():
+            book.score(bar.start)
+            return book.active(bar.start)
+
+        if replay.boundary_pools:
+            active = {pool.pool_id: pool for zone in book.active(bar.start)
+                      if (pool := zone_pool(zone, self.session.closes)) is not None}
+            for pool in tuple(sweeps.pools.values()):
+                if pool.pool_type == "zone_boundary" and pool.status == "eligible" and pool.pool_id not in active:
+                    sweeps.set_pool(replace(pool, status="expired", last_eligible_at=bar.start), bar.start)
+            for pool in active.values():
+                sweeps.add(pool)
+        sweeps.update(bar, pre_sweep_zones, regime)
+        pending_breaks = tuple(z for z in book.current.values() if z.status == "pending_break")
+        book.observe(bar, self.atr)
+        book.resolve_breaks(bar, pending_breaks)
+        if sweeps.signals and sweeps.signals[-1].at == bar.end:
+            signal = sweeps.signals[-1]
+            desired = "resistance_to_support" if signal.candidate.side == "CE" else "support_to_resistance"
+            flip = any(e.kind == desired and e.at > signal.candidate.sweep.start
+                       and e.zone.distance(signal.candidate.pool.price) <= replay.sweep_rules.near for e in book.events)
+            if flip:
+                sweeps.signals[-1] = replace(signal, role_flip=True)
+        for item in self.frames.update(bar):
+            self.levels.append(item)
+            book.add(item, self.atr)
+            if item.timeframe == "5m":
+                sweeps.add(as_pool(item, self.session.closes))
+        self.recent_moves.append(bar.h - bar.l)
+
+    def frame(self):
+        book, sweeps, history = self.book, self.sweeps, self.keep_history
+        return ReplayDay(self.session, tuple(self.bars) if history else (), tuple(self.levels) if history else (),
+                         self.baseline + tuple(book.history) if history else (),
+                         tuple(sweeps.pool_history) if history else (), tuple(book.events) if history else (),
+                         tuple(sweeps.candidates) if history else len(sweeps.candidates),
+                         tuple(sweeps.signals), tuple(sweeps.rejections))
+
+    def finish(self):
+        self.sweeps.end_session(self.session.closes)
+        replay, bars, book = self.replay, tuple(self.bars), self.book
+        hi, lo = max(b.h for b in bars), min(b.l for b in bars)
+        prior_close = replay.previous[0][-1].c if replay.previous else bars[0].o
+        replay.ranges.append(max(hi - lo, abs(hi - prior_close), abs(lo - prior_close)))
+        replay.weeks[self.week].append(bars)
+        replay.months[self.month].append(bars)
+        replay.previous = (bars, book)
+        result = self.frame()
+        book.current = {key: z for key, z in book.current.items() if z.status != "expired"}
+        return result
+
+
 def build_replay(dataset, end, sweep_rules, zone_rules, *, boundary_pools=False, history_days=(), start=None):
-    weeks, months = defaultdict(list), defaultdict(list)
-    prev = None
-    coverage = dataset.provenance.get("calendar_coverage")
-    calendar_start = coverage[0] if coverage else None
-    ranges = deque(maxlen=14)
+    replay = SpotReplay(dataset, sweep_rules, zone_rules, boundary_pools=boundary_pools)
     for session in dataset.sessions:
         if session.day > end:
             break
-        d = session.day
-        keep_history = d in history_days
-        week, month = period_keys(d)
-        bars = dataset.session_bars(session)
-        if not dataset.complete(session):
-            weeks[week].append(None)
-            months[month].append(None)
-            prev = None
-            ranges.clear()
-            continue
-        atr = mean(ranges) if ranges else 1
-        frames, sweeps = Frames(session), Sweeps(sweep_rules)
-        # A zone book spans contiguous audited sessions.
-        book = prev[2] if prev is not None else ZoneBook(zone_rules)
-        book.keep_history = keep_history
-        book.history.clear()
-        book.events.clear()
-        baseline = tuple((session.opens, z) for z in book.current.values() if z.status != "expired") if keep_history else ()
-        book.expire(session.opens)
-        levels = []
-        if prev is not None:
-            levels.extend(extremes("PD", prev[1], prev[1][-1].end))
-        if not weeks[week]:
-            period = week - timedelta(days=7)
-            previous_week = weeks.get(period, ())
-            if calendar_start and calendar_start <= period.isoformat() and previous_week and all(previous_week):
-                levels.extend(extremes("PW", [b for group in previous_week for b in group], session.opens))
-        if not months[month]:
-            period = (month - timedelta(days=1)).replace(day=1)
-            previous_month = months.get(period, ())
-            if calendar_start and calendar_start <= period.isoformat() and previous_month and all(previous_month):
-                levels.extend(extremes("PM", [b for group in previous_month for b in group], session.opens))
-        if zone_rules.round_step and prev is not None:
-            close = prev[1][-1].c
-            center = round(close / zone_rules.round_step)
-            for offset in range(-2, 3):
-                price = (center + offset) * zone_rules.round_step
-                levels.append(level("round", "support" if price <= close else "resistance",
-                                    "5m", price, session.opens, session.opens))
-        for item in levels:
-            book.add(replace(item, known_at=session.opens), atr)
-            if item.source in ("PDH", "PDL"):
-                sweeps.add(as_pool(item, session.closes))
-        recent_moves = deque(maxlen=12)
-        for bar in bars:
-            regime = "unclassified"
-            if len(recent_moves) == recent_moves.maxlen and ranges:
-                volatility = "high_vol" if sum(recent_moves) > 2 * atr else "normal_vol"
-                trend = bar.o - bars[0].o
-                direction = "up" if trend > atr else "down" if trend < -atr else "range"
-                regime = f"{volatility}/{direction}"
-
-            def pre_sweep_zones():
-                book.score(bar.start)
-                return book.active(bar.start)
-
-            if boundary_pools:
-                active = {pool.pool_id: pool for zone in book.active(bar.start)
-                          if (pool := zone_pool(zone, session.closes)) is not None}
-                for pool in tuple(sweeps.pools.values()):
-                    if pool.pool_type == "zone_boundary" and pool.status == "eligible" and pool.pool_id not in active:
-                        sweeps.set_pool(replace(pool, status="expired", last_eligible_at=bar.start), bar.start)
-                for pool in active.values():
-                    sweeps.add(pool)
-            sweeps.update(bar, pre_sweep_zones, regime)
-            pending_breaks = tuple(z for z in book.current.values() if z.status == "pending_break")
-            book.observe(bar, atr)
-            book.resolve_breaks(bar, pending_breaks)
-            if sweeps.signals and sweeps.signals[-1].at == bar.end:
-                signal = sweeps.signals[-1]
-                desired = "resistance_to_support" if signal.candidate.side == "CE" else "support_to_resistance"
-                flip = any(e.kind == desired and e.at > signal.candidate.sweep.start
-                           and e.zone.distance(signal.candidate.pool.price) <= sweep_rules.near for e in book.events)
-                if flip:
-                    sweeps.signals[-1] = replace(signal, role_flip=True)
-            for item in frames.update(bar):
-                levels.append(item)
-                book.add(item, atr)
-                if item.timeframe == "5m":
-                    sweeps.add(as_pool(item, session.closes))
-            recent_moves.append(bar.h - bar.l)
-        sweeps.end_session(session.closes)
-        hi, lo = max(b.h for b in bars), min(b.l for b in bars)
-        prior_close = prev[1][-1].c if prev else bars[0].o
-        ranges.append(max(hi - lo, abs(hi - prior_close), abs(lo - prior_close)))
-        weeks[week].append(bars)
-        months[month].append(bars)
-        prev = (d, bars, book)
-        if start is None or d >= start:
-            yield ReplayDay(session, bars if keep_history else (), tuple(levels) if keep_history else (),
-                            baseline + tuple(book.history) if keep_history else (),
-                            tuple(sweeps.pool_history) if keep_history else (), tuple(book.events) if keep_history else (),
-                            tuple(sweeps.candidates) if keep_history else len(sweeps.candidates),
-                            tuple(sweeps.signals), tuple(sweeps.rejections))
-        # Expired versions are already in the replay history and cannot affect future bars.
-        book.current = {key: z for key, z in book.current.items() if z.status != "expired"}
+        result = replay.advance(dataset, session, session.day in history_days)
+        if result is not None and (start is None or session.day >= start):
+            yield result
 
 
 def run_variant(replay, dataset, start, end, variant, sweep_rules, execution, risk, scenario):

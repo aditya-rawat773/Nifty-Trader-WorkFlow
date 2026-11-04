@@ -10,8 +10,8 @@ import sys
 from .data import OPTION_EVIDENCE_BLOCKERS, local_spot_paths, read_dataset
 from .legacy import N, ROOT
 from .levels import ZoneRules
-from .models import Bar
-from .replay import build_replay
+from .models import Bar, STEP
+from .replay import SpotReplay, build_replay
 from .strategy import VARIANTS, SweepRules, filter_signal
 
 
@@ -70,6 +70,10 @@ def session_screen(data, day):
         raise ValueError("Cached spot evidence is incomplete for the review — " + ", ".join(sorted(blocks)))
     sweep = SweepRules()
     frame, = build_replay(data, day, sweep, ZoneRules(), start=day)
+    return summarize_frame(frame, sweep)
+
+
+def summarize_frame(frame, sweep):
     counts = {variant: 0 for variant in VARIANTS}
     confirmations = []
     for signal in frame.signals:
@@ -82,17 +86,66 @@ def session_screen(data, day):
             "rejections": dict(Counter(row.reason for row in frame.rejected))}
 
 
+def local_dataset():
+    spot = local_spot_paths(ROOT, Path(N.path("cache/history-5m.json")))
+    return read_dataset(spot, ROOT / "research/nse-sessions-2024-2026.json")
+
+
+class IntradayScreen:
+    """Warm historical context once and append validated closed bars as they arrive."""
+
+    def __init__(self, data, day):
+        session = next((s for s in data.sessions if s.day == day), None)
+        if session is None:
+            raise ValueError(f"No verified NSE session for {day}.")
+        prior = [s for s in data.sessions if s.day < day]
+        if not prior or not data.complete(prior[-1]):
+            raise ValueError("The prior NSE session's spot bars are incomplete.")
+        blockers = set(data.report(day, day, "quotes")["blockers"]) - OPTION_EVIDENCE_BLOCKERS
+        blockers.discard("calendar_or_spot_coverage_incomplete")  # Today's spot comes from the live feed.
+        if blockers:
+            raise ValueError("Research data quality check failed — " + ", ".join(sorted(blockers)))
+        self.sweep = SweepRules()
+        replay = SpotReplay(data, self.sweep, ZoneRules())
+        for past in prior:
+            replay.advance(data, past)
+        self.current = replay.begin(session)
+        self.closed = False
+
+    def update(self, now, rows):
+        session = self.current.session
+        if self.closed or now.date() != session.day:
+            raise ValueError("The research screen is outside its session.")
+        starts = session.starts()
+        bars = [Bar(r["t"], r["o"], r["h"], r["l"], r["c"]) for r in rows
+                if session.opens <= r["t"] < session.closes and r["t"] + STEP <= now]
+        if tuple(b.start for b in bars) != starts[:len(bars)]:
+            raise ValueError("Closed spot bars have a gap, duplicate or ordering error.")
+        seen = self.current.bars
+        if bars[:len(seen)] != seen:
+            raise ValueError("Previously observed spot bars were revised or removed.")
+        for bar in bars[len(seen):]:
+            self.current.observe(bar)
+        self.closed = len(bars) == len(starts)
+        frame = self.current.finish() if self.closed else self.current.frame()
+        screen = summarize_frame(frame, self.sweep)
+        screen["through"] = bars[-1].end if bars else session.opens
+        screen["complete"] = self.closed
+        return screen
+
+
 def completed_screen(day, now, bars):
     """Use the sweep job's already-fetched closed spot bars plus archived context."""
-    spot = local_spot_paths(ROOT, Path(N.path("cache/history-5m.json")))
-    data = read_dataset(spot, ROOT / "research/nse-sessions-2024-2026.json")
+    data = local_dataset()
     session = completed_session(data, now, day)
     return session_screen(with_session_bars(data, session, bars), day)
 
 
 def screen_caption(screen):
     counts = " · ".join(f"{variant} {count}" for variant, count in screen["counts"].items())
-    return (f"Quant Research (spot only) · {screen['candidates']} candidates · "
+    through = screen.get("through")
+    as_of = f" through {through:%H:%M}" if through and not screen["complete"] else ""
+    return (f"Quant Research (spot only){as_of} · {screen['candidates']} candidates · "
             f"{len(screen['confirmations'])} confirmations\n{counts}")
 
 

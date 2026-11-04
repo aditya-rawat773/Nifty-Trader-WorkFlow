@@ -1506,7 +1506,7 @@ class Liquidity(unittest.TestCase):
             {"candle": f"{D.isoformat()}T10:20:00", "known": "10:25", "price": 22726.10,
              "side": "CE", "variants": ["LS-001", "LS-003"]}]}
         report = {"session": D.isoformat(), "events": [], "close": 22726.10,
-                  "day_hl": (22600, 22800), "research_eod": research}
+                  "day_hl": (22600, 22800), "research": research}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(report)
         self.assertEqual(len(shapes), 2)
@@ -1531,6 +1531,24 @@ class Liquidity(unittest.TestCase):
             with open(path) as file:
                 self.assertNotIn(research["caption"], file.read())
             notify.assert_called_once()
+
+    def test_research_telegram_only_fresh_latest_close_and_persists_through_restart(self):
+        sd = load("trader-liquidity", "sweepday")
+        early = {"known": "10:10", "price": 22715, "side": "PE", "variants": ["LS-001"]}
+        latest = {"known": "10:25", "price": 22726.10, "side": "CE", "variants": ["LS-001", "LS-003"]}
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(N, "HOME", home), \
+                mock.patch.object(N, "telegram", return_value=True) as send, mock.patch.object(sd, "log"):
+            screen = {"through": at("10:25"), "confirmations": [early, latest]}
+            sd.notify_research(CFG, screen, at("10:26"))
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0], "QUANT RESEARCH · CE")
+            self.assertIn("LS-001 · LS-003", send.call_args.args[1])
+            sd.notify_research(CFG, screen, at("10:26"))
+            stale = {"through": at("10:30"), "confirmations": [dict(latest, known="10:30")]}
+            sd.notify_research(CFG, stale, at("10:35"))
+            sd.notify_research(CFG, stale, at("10:31"))
+            send.assert_called_once()
+            self.assertEqual(N.read_json("research-intraday.json")["through"], at("10:30").isoformat())
 
     def test_research_eod_failure_does_not_raise(self):
         sd = load("trader-liquidity", "sweepday")
@@ -1571,18 +1589,27 @@ class Liquidity(unittest.TestCase):
         closed = started.replace(hour=15, minute=30)
         bar = {"t": started - sd.STEP}
         read = {"events": [], "bias": {"on": False}, "now": None, "close": 23000}
-        with mock.patch.object(sd.N, "now_ist", side_effect=[started, started, closed, closed]), \
+        intraday = {"complete": False, "through": started}
+        final = {"complete": True, "through": closed}
+        with mock.patch.object(sd.N, "now_ist", side_effect=[started, started, started, closed, closed]), \
                 mock.patch.object(sd, "log"), \
                 mock.patch.object(sd, "token_state", return_value=(True, "ok")), \
                 mock.patch.object(sd, "tv_state", return_value=(True, "ok")), \
-                mock.patch.object(sd, "settle_paper"), mock.patch.object(sd, "end_of_day"), \
+                mock.patch.object(sd, "settle_paper"), mock.patch.object(sd, "end_of_day") as recap, \
+                mock.patch.object(sd.LiveResearch, "update", side_effect=[intraday, final]), \
+                mock.patch.object(sd, "notify_research") as research_alert, \
                 mock.patch.object(sd.N, "write_json"), \
                 mock.patch.object(sd.N, "load_ledger", return_value={"positions": [], "trades": []}), \
                 mock.patch.object(sd.L, "load", return_value={"today": [bar]}), \
                 mock.patch.object(sd.L, "read", return_value=(read, {})), \
-                mock.patch.object(sd.L, "draw_quietly"), mock.patch.object(sd.time, "sleep") as sleep:
+                mock.patch.object(sd.L, "draw_quietly") as draw, mock.patch.object(sd.time, "sleep") as sleep:
             self.assertEqual(sd._day(mock.Mock(until="15:30", every=60)), 0)
             sleep.assert_called_once_with(60)
+            self.assertIs(draw.call_args_list[0].args[0]["research"], intraday)
+            self.assertIs(recap.call_args.args[1]["research"], final)
+            self.assertEqual(research_alert.call_count, 1)
+            self.assertIs(research_alert.call_args.args[1], intraday)
+            self.assertNotIn("research", read)
 
     def test_confirmation_alert_attaches_fresh_chart_and_falls_back_to_text(self):
         sd = load("trader-liquidity", "sweepday")

@@ -60,8 +60,8 @@ def pick(zones):
 
 
 def research_shapes(o):
-    """Neutral annotations for the completed-session research recap."""
-    review = o.get("research_eod")
+    """Neutral annotations for research confirmations through the latest close."""
+    review = o.get("research")
     if not review or LAYOUT != CLAUDE_LAYOUT:
         return []
     lo, hi = o.get("day_hl") or (o["close"], o["close"])

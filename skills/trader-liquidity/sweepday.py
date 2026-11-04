@@ -148,6 +148,59 @@ def research_eod(d, day):
         return None
 
 
+class LiveResearch:
+    """Best-effort research updates alongside the scheduled paper loop."""
+
+    def __init__(self):
+        self.tracker = None
+        self.screen = None
+        self.error = None
+
+    def update(self, data):
+        if self.screen and self.screen["complete"]:
+            return self.screen
+        try:
+            review = research_review()
+            if self.tracker is None:
+                day = data["day"]
+                self.tracker = review.IntradayScreen(review.local_dataset(), day)
+            screen = self.tracker.update(data["now"], data["today"])
+            self.screen = {**screen, "caption": review.screen_caption(screen)}
+            self.error = None
+            return self.screen
+        except Exception as e:  # Research failures must leave the paper loop available.
+            if str(e) != self.error:
+                self.error = str(e)
+                log("Quant Research update unavailable: %s" % e)
+            return None
+
+
+def notify_research(cfg, screen, now):
+    """Send only a fresh confirmation at the latest close, once across restarts."""
+    through = screen["through"]
+    checkpoint = "research-intraday.json"
+    try:
+        state = N.read_json(checkpoint, {})
+        if not isinstance(state, dict):
+            raise ValueError("Invalid research Telegram checkpoint.")
+        previous = state.get("through")
+        if previous and through <= N.now_ist(previous):
+            return
+        N.write_json(checkpoint, {"through": through.isoformat()})
+        age = now - through
+        if not cfg.get("notify_telegram", True) or not datetime.timedelta(0) <= age <= datetime.timedelta(minutes=2):
+            return
+        for signal in screen["confirmations"]:
+            if signal["known"] != through.strftime("%H:%M"):
+                continue
+            msg = "NIFTY spot confirmation %s IST · %s · %s" % (
+                signal["known"], N.num(signal["price"]), " · ".join(signal["variants"]))
+            if N.telegram("QUANT RESEARCH · %s" % signal["side"], msg):
+                log("Quant Research Telegram: %s %s" % (signal["side"], signal["known"]))
+    except (N.NiftyError, OSError, ValueError) as e:
+        log("Quant Research Telegram unavailable: %s" % e)
+
+
 def end_of_day(cfg, o, day, replay=False, picture=True):
     """The summary file, a picture of the session, one notification (a replay only logs)."""
     os.makedirs(N.path("sweepday"), exist_ok=True)
@@ -159,7 +212,7 @@ def end_of_day(cfg, o, day, replay=False, picture=True):
           "## Paper trades today", ""]
     L_ += ["- %s %s x%d: %s -> %s, %s, %s" % (t["entry_time"][11:16], t["name"], t["lots"], N.num(t["entry"]),
                                              N.num(t["exit"]), t["reason"], N.money(t["pnl"])) for t in trades] or ["- none"]
-    research = None if replay else o.get("research_eod")
+    research = None if replay else o.get("research")
     if research:
         L_ += ["", "## Quant Research", "", research["caption"], ""]
     pic = None
@@ -337,6 +390,7 @@ def _day(a):
     once = Once(cfg)
     seen, last_bar, preopen_drawn, last_o, last_trend = set(), None, False, None, None
     stg = ST.Stages()
+    live_research = LiveResearch()
     catch_up = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP   # started late: a restart, or the Mac woke
     log("sweep day started; watching until %s IST" % until.strftime("%H:%M"))
     while True:
@@ -399,10 +453,15 @@ def _day(a):
                         N.notify(title, msg, cfg)                         # told as a cancelled plan
                 notify_stage_alerts(cfg, o, alerts, tv_ok)
                 settle_paper(cfg)
+                screen = live_research.update(d)
+                if screen:
+                    o = dict(o, research=screen)
                 if tv_ok:
                     r = L.draw_quietly(o, cfg)
                     if r and not r.get("skipped"):
                         log("drew: %s" % r)
+                if screen:
+                    notify_research(cfg, screen, N.now_ist())
                 log("the %s bar closed %s" % (N.clock(last_bar), N.num(o["close"])))
             once.good("error")
         except Exception as e:                                   # a bad pass must not end the day
@@ -413,9 +472,11 @@ def _day(a):
         o, _ = L.read(d, cfg)
         N.write_json("liquidity.json", o)
         settle_paper(cfg)
-        research = research_eod(d, now.date())
-        if research:
-            o = dict(o, research_eod=research)
+        screen = live_research.update(d)
+        if not screen or not screen["complete"]:
+            screen = research_eod(d, now.date())
+        if screen:
+            o = dict(o, research=screen)
         if tv_state()[0]:
             L.draw_quietly(o, cfg)
         end_of_day(cfg, o, now.date())
