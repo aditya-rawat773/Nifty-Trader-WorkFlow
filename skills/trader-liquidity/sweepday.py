@@ -358,8 +358,8 @@ def _day(a):
                     last_trend = o["bias"]["text"]
                     log("trend: %s" % last_trend)
                 if catch_up:                                     # log what came before, ring only a setup / add still live
-                    n, a = o["now"], o.get("add_now")
-                    old = [L.without_add(e, a) for e in o["events"]
+                    n, add_now = o["now"], o.get("add_now")
+                    old = [L.without_add(e, add_now) for e in o["events"]
                            if not (n and e["kind"] == "sweep" and e["bar"] == n["bar"] and e["side"] == n["side"])]
                     for title, msg, _ in L.new_events(dict(o, events=old), seen):
                         log("    (earlier today) %s: %s" % (title, msg))

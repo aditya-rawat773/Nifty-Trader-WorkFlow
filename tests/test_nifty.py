@@ -1512,6 +1512,25 @@ class Liquidity(unittest.TestCase):
         with mock.patch.object(sd.N, "now_ist", return_value=datetime.datetime(2026, 10, 18, 9, 0)):   # a Sunday
             self.assertEqual(sd.run(mock.Mock(until="15:30", every=60)), 0)
 
+    def test_late_start_keeps_poll_interval_after_catch_up(self):
+        sd = load("trader-liquidity", "sweepday")
+        started = datetime.datetime(2026, 11, 4, 10, 0)
+        closed = started.replace(hour=15, minute=30)
+        bar = {"t": started - sd.STEP}
+        read = {"events": [], "bias": {"on": False}, "now": None, "close": 23000}
+        with mock.patch.object(sd.N, "now_ist", side_effect=[started, started, closed, closed]), \
+                mock.patch.object(sd, "log"), \
+                mock.patch.object(sd, "token_state", return_value=(True, "ok")), \
+                mock.patch.object(sd, "tv_state", return_value=(True, "ok")), \
+                mock.patch.object(sd, "settle_paper"), mock.patch.object(sd, "end_of_day"), \
+                mock.patch.object(sd.N, "write_json"), \
+                mock.patch.object(sd.N, "load_ledger", return_value={"positions": [], "trades": []}), \
+                mock.patch.object(sd.L, "load", return_value={"today": [bar]}), \
+                mock.patch.object(sd.L, "read", return_value=(read, {})), \
+                mock.patch.object(sd.L, "draw_quietly"), mock.patch.object(sd.time, "sleep") as sleep:
+            self.assertEqual(sd._day(mock.Mock(until="15:30", every=60)), 0)
+            sleep.assert_called_once_with(60)
+
     def test_confirmation_alert_attaches_fresh_chart_and_falls_back_to_text(self):
         sd = load("trader-liquidity", "sweepday")
         o = {"session": "2026-10-28", "last_bar": "2026-10-28 10:20:00"}
