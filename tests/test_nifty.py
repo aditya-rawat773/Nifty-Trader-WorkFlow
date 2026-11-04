@@ -1601,6 +1601,75 @@ def read_o(events=(), pending=(), now=None, add_now=None):
     return {"events": list(events), "pending": list(pending), "now": now, "add_now": add_now, "datr": 300.0, "tol": 12.0}
 
 
+class ManualLevels(unittest.TestCase):
+    def setUp(self):
+        self.cfg = dict(CFG, sweep_manual_levels=True, sweep_bias="off", no_entries_after="15:00")
+        self.day = datetime.date(2026, 10, 19)
+        self.bar = {"t": at("10:00", self.day), "o": 23100, "h": 23110, "l": 23090, "c": 23105}
+        self.d = {"day": self.day, "now": at("10:01", self.day), "live": True,
+                  "today": [self.bar], "prior": {}}
+        self.events = [{"kind": "pierce", "side": side, "i": 0, "j": 0, "t": self.bar["t"],
+                        "ext": 23110 if side == "BSL" else 23090,
+                        "zone": {"lo": 23100, "hi": 23100, "tier": "weak", "labels": ["round"]}}
+                       for side in ("BSL", "SSL")]
+
+    def test_marks_both_directions_before_close_and_pattern(self):
+        marks = liq.manual_levels(self.events, self.d, self.cfg, 300)
+        self.assertEqual([(m["option"], m["direction"], m["stop"], m["status"]) for m in marks],
+                         [("PE", "below", 23125, "active"), ("CE", "above", 23075, "active")])
+        stages = stg.Stages()
+        o = dict(read_o(), manual_levels=marks)
+        messages = stages.step(o)
+        self.assertEqual(len(messages), 2)
+        self.assertIn("Buy PE below NIFTY 23,100.00", messages[0][1])
+        self.assertEqual(stages.step(o), [])
+        self.d["now"] = at("10:30", self.day)
+        o["manual_levels"] = liq.manual_levels(self.events, self.d, self.cfg, 300)
+        self.assertEqual(len(stages.step(o)), 2)
+        self.assertEqual(stages.step(o), [])
+
+    def test_stop_cap_retracts_a_previously_marked_level(self):
+        seen = set()
+        marks = liq.manual_levels(self.events[:1], self.d, self.cfg, 300)
+        self.assertEqual(len(liq.new_events(dict(read_o(), manual_levels=marks), seen)), 1)
+        self.d["today"].append(dict(self.bar, t=at("10:05", self.day), h=23150))
+        self.d["now"] = at("10:06", self.day)
+        marks = liq.manual_levels(self.events[:1], self.d, self.cfg, 300)
+        messages = liq.new_events(dict(read_o(), manual_levels=marks), seen)
+        self.assertEqual(messages[0][0], "NIFTY level withdrawn")
+        self.assertEqual(marks[0]["status"], "stop exceeds cap")
+
+    def test_entry_window_and_forming_bar(self):
+        self.d["now"] = at("10:01", self.day)
+        self.cfg["no_entries_before"] = "10:10"
+        self.assertEqual(liq.manual_levels(self.events, self.d, self.cfg, 300)[0]["status"],
+                         "waiting for entry window")
+        self.cfg["no_entries_after"] = "09:59"
+        self.assertEqual(liq.manual_levels(self.events, self.d, self.cfg, 300), [])
+        hist = fixture_days()
+        with mock.patch.object(liq.N, "config", return_value=self.cfg), \
+                mock.patch.object(liq.N, "index_bars", return_value=[self.bar]):
+            d = liq.load(at("10:01", self.day), True, hist)
+        self.assertEqual(d["today"], [self.bar])
+
+    def test_normal_read_and_drawing_have_no_automatic_setup(self):
+        hist = fixture_days()
+        d = liq.load(at("09:35", self.day), False, hist)
+        o, _ = liq.read(d, self.cfg)
+        self.assertIn("manual_levels", o)
+        self.assertIsNone(o["now"])
+        self.assertIsNone(o["add_now"])
+        self.assertEqual(o["events"], [])
+        self.assertIn("manual entry levels", liq.report(o))
+        marks = liq.manual_levels(self.events, self.d, self.cfg, 300)
+        o["manual_levels"] = marks
+        shapes = liq.TV.spec(o)
+        texts = [s.get("text", "") for s in shapes]
+        self.assertTrue(any("Buy PE below NIFTY" in t for t in texts))
+        self.assertTrue(any("Buy CE above NIFTY" in t for t in texts))
+        self.assertFalse(any(s["shape"] in ("short_position", "long_position") for s in shapes))
+
+
 class Stages(unittest.TestCase):
     """stages.py: one alert per trade stage, in the user's words, never twice, never for what already happened."""
 

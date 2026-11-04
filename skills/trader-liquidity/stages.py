@@ -54,6 +54,7 @@ def taken_bars(led):
 class Stages:
     def __init__(self):
         self.count = 0
+        self.levels_seen = set()
         self.plans = []           # [{'num', 'side', 'since', 'level', 'zone'}] pierces announced as PLAN, still pending
         self.became = []          # plans that turned into a setup (their number goes to the TRADE)
         self.num = {}             # setup key -> its number
@@ -95,6 +96,10 @@ class Stages:
 
     # -------------------------------------------------------------- each read
     def step(self, o, taken=()):
+        if "manual_levels" in o:
+            # The same message generator serves watch and the background job.
+            import liquidity
+            return [(title, message) for title, message, _ in liquidity.new_events(o, self.levels_seen)]
         out = []
         tol = max(o.get("tol") or 0, 5.0)
         sweeps = [e for e in o["events"] if e["kind"] in ("sweep", "accepted")]

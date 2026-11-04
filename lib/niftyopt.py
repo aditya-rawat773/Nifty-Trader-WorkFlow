@@ -88,6 +88,7 @@ DEFAULTS = {
     "interval": 5,
     "no_entries_before": "09:30",
     "no_entries_after": "14:30",
+    "sweep_manual_levels": False, # mark CE/PE thresholds for a manual entry decision
     "sweep_bias": "15m",          # liquidity sweeps: only setups with the 15m trend (flips on a CHoCH); "off" = both sides
     "sweep_strong": True,         # sweeps: only a medium / strong pool with a pin bar or engulfing candle; false = all
     "sweep_overlap": "stronger",  # sweeps: a setup confirming while another is open: keep the stronger pool; "all" = keep both

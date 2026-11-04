@@ -82,6 +82,18 @@ def spec(o, trades=()):
                         "overrides": {"color": col, "linewidth": w, "linestyle": ls, "fillBackground": True,
                                       "backgroundColor": FILL[z["side"]] % alpha, "textColor": col, "fontSize": 11,
                                       "horzLabelsAlign": "left", "vertLabelsAlign": valign, "extendRight": True}})
+    if "manual_levels" in o:
+        for mark in o["manual_levels"]:
+            if mark["status"] != "active":
+                continue
+            col = GREEN if mark["option"] == "CE" else RED
+            text = "Buy %s %s NIFTY %s | SL %s | %s" % (
+                mark["option"], mark["direction"], N.num(mark["level"]), N.num(mark["stop"]), mark["status"])
+            out.append({"shape": "trend_line", "point": {"time": stamp_ts(mark["valid_from"]), "price": mark["level"]},
+                        "point2": {"time": stamp_ts(mark["until"]), "price": mark["level"]}, "text": text,
+                        "overrides": {"linecolor": col, "linewidth": 2, "showLabel": True, "textcolor": col,
+                                      "fontsize": 12}})
+        return out
     for e in o["events"]:
         if e["kind"] not in ("sweep", "accepted") or e.get("against") or e.get("weak"):
             continue                                          # against the 15m trend, or not strong: hidden completely

@@ -292,3 +292,20 @@ It fails the same pass bar. It keeps 30% of setups. The gain over the frozen rul
 | `sweepday.py` | the background day for `/trader-sweep-day` (launchd, weekdays 09:00) |
 | `~/dayT/trader/tv-liquidity-drawings.json` | the ids of the drawings this skill owns |
 | `~/dayT/trader/sweepday/<date>.md`, `logs/sweepday.log` | end-of-day summaries and the job's log |
+
+
+## Manual entry levels
+
+Set `sweep_manual_levels=true` in the chosen trader home's config to mark NIFTY spot thresholds
+following a liquidity pierce. A buy-side pierce marks **Buy PE below** the pool's lower edge.
+A sell-side pierce marks **Buy CE above** its upper edge. The user decides whether to enter.
+Live reads include the forming Dhan 5-minute bar and refresh at the configured polling interval.
+Historical reads use completed bars, so their marks become available at the end of each bar.
+No candle pattern or closing-price confirmation is required in this mode.
+
+The entry window, weak-pool setting, trend setting, ATR stop floor and stop cap apply. A mark expires
+after six bars or at the entry cutoff, whichever comes first. The stop follows the observed sweep
+extreme while the mark is valid. A stop beyond the cap withdraws the mark. Marking or crossing a
+level does not create a position. Stops, breakeven and adds for a manually selected position require
+its own paper ticket and the user's recorded approval. The confirmed-candle backtest results do not
+evaluate this manual entry mode.

@@ -86,7 +86,11 @@ def load(now, live, hist=None):
             raise LiquidityError("%s is not in the cached history (last %s) and Dhan is unavailable: %s" % (
                 day, max(hist), offline))
         allb = [b for b in N.index_bars(dh, day, day, 5) if N.OPEN <= b["t"].time() < N.CLOSE]
-    today = [b for b in allb if b["t"] + STEP <= now]
+    manual = live and N.config().get("sweep_manual_levels", False)
+    if manual and now.time() >= N.OPEN and N.trading_day(day)[0]:
+        allb = N.index_bars(dh, day, day, 5)
+    today = [b for b in allb if N.OPEN <= b["t"].time() < N.CLOSE
+             and (b["t"] <= now if manual else b["t"] + STEP <= now)]
     if not today and not N.trading_day(day)[0]:      # a weekend or holiday: map the next session
         day = N.next_trading_day(day)
     prior = {d: v for d, v in hist.items() if d < day}
@@ -227,6 +231,50 @@ def attach_adds(o, today, ctx, cfg, follow):
     return live
 
 
+def manual_levels(events, d, cfg, datr):
+    """Pool boundaries after a pierce. Each threshold belongs to a manual decision, with no inferred fill."""
+    marks = []
+    first = datetime.datetime.combine(d["day"], N.parse_hhmm(cfg["no_entries_before"]))
+    last = datetime.datetime.combine(d["day"], N.parse_hhmm(cfg["no_entries_after"]))
+    floor = max(float(cfg["sweep_stop_floor_pts"]), float(cfg["sweep_stop_floor"]) * datr)
+    cap = float(cfg["sweep_max_stop"] or 0)
+    for e in events:
+        z = e["zone"]
+        if z["tier"] == "weak" and not cfg.get("sweep_weak_pools", True):
+            continue
+        short = e["side"] == "BSL"
+        if cfg.get("sweep_bias") == "15m" and not B.allows(B.at(d["prior"], d["today"], e["i"]),
+                                                         "short" if short else "long"):
+            continue
+        available = e["t"] if d["live"] else e["t"] + STEP
+        deadline = min(e["t"] + STEP * S.CONFIRM_BARS, last)
+        if available > last or deadline <= first:
+            continue
+        level = z["lo"] if short else z["hi"]
+        observed = [b for b in d["today"][e["j"]:] if b["t"] < deadline]
+        extreme = max(b["h"] for b in observed) if short else min(b["l"] for b in observed)
+        risk = max(floor, abs(extreme - level) + S.BUF_ATR * datr)
+        stop = level + risk if short else level - risk
+        status = "active" if max(first, available) <= d["now"] < deadline else "expired"
+        if d["now"] < first:
+            status = "waiting for entry window"
+        if cap and risk > cap:
+            status = "stop exceeds cap"
+        marks.append({"id": "%s-%s-%g" % (N.stamp(e["t"]), e["side"], level),
+                      "at": N.stamp(e["t"]), "option": "PE" if short else "CE",
+                      "direction": "below" if short else "above", "level": round(level, 2),
+                      "stop": round(stop, 2), "risk": round(risk, 2), "status": status,
+                      "valid_from": N.stamp(max(first, available)), "until": N.stamp(deadline),
+                      "labels": z["labels"]})
+    return marks
+
+
+def level_message(mark):
+    return ("Buy %s %s NIFTY %s. Stop NIFTY %s. Valid %s–%s IST. You decide the entry." % (
+        mark["option"], mark["direction"], N.num(mark["level"]), N.num(mark["stop"]),
+        mark["valid_from"][11:16], mark["until"][11:16]))
+
+
 def read(d, cfg):
     day, today, prior = d["day"], d["today"], d["prior"]
     datr = S.atr_for(prior, day)
@@ -234,6 +282,7 @@ def read(d, cfg):
         raise LiquidityError("no daily ATR for %s" % day)
     ctx = S.context(prior, day, today, datr)
     events, pending = S.scan(ctx, today) if today else ([], [])
+    pierced = [e for e in events if e["kind"] == "pierce"]
     close = today[-1]["c"] if today else ctx["pdc"]
     bsl, ssl = S.pools_at(ctx, today, len(today))
     if cfg.get("sweep_htf_labels", True):                    # name the higher-timeframe levels inside each pool
@@ -311,6 +360,9 @@ def read(d, cfg):
          "window": [cfg["no_entries_before"], cfg["no_entries_after"]], "backtest": BACKTEST, "strong_only": strong_on,
          "bias": {"on": bias_on, "trend": cur["trend"], "kind": cur["kind"], "t": N.stamp(cur["t"]) if cur["t"] else None,
                   "level": cur["level"], "text": B.text(cur)}}
+    if cfg.get("sweep_manual_levels", False):
+        o.update(manual_levels=manual_levels(pierced, d, cfg, datr), events=[], pending=[], now=None, add_now=None)
+        return o, {"ctx": ctx, "today": today, "events": []}
     for x in pending:
         z = x["zone"]
         up = z["side"] == "BSL"
@@ -359,6 +411,10 @@ def zone_text(z):
 
 
 def report(o):
+    if "manual_levels" in o:
+        return "\n".join(["NIFTY manual entry levels as of %s IST" % o["as_of"],
+                          "Levels use NIFTY spot. Entry is your decision."] +
+                         [level_message(m) + " [%s]" % m["status"] for m in o["manual_levels"]])
     L = []
     head = "NIFTY liquidity, %s" % datetime.date.fromisoformat(o["session"]).strftime("%a %d %b %Y")
     if o["pre_open"]:
@@ -611,6 +667,18 @@ def new_events(o, seen):
     """(title, message, ring) for events not yet in `seen` (updated in place). Rings only for a
     confirmed sweep with a setup, a held break of a strong pool and an add to a setup; the rest is for the log."""
     out = []
+    if "manual_levels" in o:
+        for mark in o["manual_levels"]:
+            key = (mark["id"], mark["status"], mark["stop"])
+            published = any(k[0] == mark["id"] and k[1] == "active" for k in seen)
+            if key not in seen:
+                if mark["status"] == "active":
+                    out.append(("NIFTY manual level", level_message(mark), True))
+                elif published and mark["status"] in ("expired", "stop exceeds cap"):
+                    out.append(("NIFTY level withdrawn", "Buy %s %s NIFTY %s — %s." % (
+                        mark["option"], mark["direction"], N.num(mark["level"]), mark["status"]), True))
+            seen.add(key)
+        return out
     for e in o["events"]:
         key = (e["kind"], e["side"], e["bar"], e["zone"]["lo"], e["zone"]["hi"])
         if key in seen:
@@ -659,11 +727,11 @@ def watch(a, cfg):
         if now.time() >= until or not N.trading_day(now.date())[0]:
             print("%s IST  stopped (%s)" % (N.clock(now), "time" if N.trading_day(now.date())[0] else "market closed"), flush=True)
             return 0
-        if now < datetime.datetime.combine(now.date(), N.OPEN) + STEP:
+        if now < datetime.datetime.combine(now.date(), N.OPEN) + (datetime.timedelta() if cfg.get("sweep_manual_levels") else STEP):
             time.sleep(a.every)
             continue
         d = load(now, True)
-        if d["today"] and d["today"][-1]["t"] != last_bar:
+        if d["today"] and (cfg.get("sweep_manual_levels") or d["today"][-1]["t"] != last_bar):
             last_bar = d["today"][-1]["t"]
             o, _ = read(d, cfg)
             N.write_json("liquidity.json", o)

@@ -132,7 +132,9 @@ def end_of_day(cfg, o, day, replay=False, picture=True, notify=False, recap=None
     pnl = sum(t["pnl"] for t in trades)
     msg = "%d sweeps (%d with a setup), %d held breaks; %d paper trades, %s" % (
         len(sweeps), sum(1 for e in sweeps if "none" not in e["setup"]), len(taken), len(trades), N.money(pnl))
-    if recap:
+    if "manual_levels" in o:
+        msg = "%d manual CE/PE levels marked. Entry decisions belong to the user." % sum(m["status"] != "stop exceeds cap" for m in o["manual_levels"])
+    elif recap:
         msg += ". " + recap
     if not replay:
         N.notify("NIFTY sweep day done", msg, cfg, photo=pic)      # Telegram gets the session picture too
@@ -325,7 +327,7 @@ def _day(a):
                 once.good("tv", tvw)
             else:
                 once.bad("tv", "NIFTY sweep day: TradingView", tvw)
-            opened = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP
+            opened = now >= datetime.datetime.combine(now.date(), N.OPEN) + (datetime.timedelta() if cfg.get("sweep_manual_levels") else STEP)
             if not opened:
                 if not preopen_drawn:
                     d = L.load(now, True)
@@ -343,7 +345,7 @@ def _day(a):
                 time.sleep(a.every)
                 continue
             d = L.load(now, True)
-            if d["today"] and d["today"][-1]["t"] != last_bar:
+            if d["today"] and (cfg.get("sweep_manual_levels") or d["today"][-1]["t"] != last_bar):
                 last_bar = d["today"][-1]["t"]
                 o, _ = L.read(d, cfg)
                 last_o = o
