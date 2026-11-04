@@ -15,6 +15,9 @@ from .replay import SpotReplay, build_replay
 from .strategy import VARIANTS, SweepRules, filter_signal
 
 
+SCREEN_SWEEP_RULES = SweepRules(confirmation_bars=6)
+
+
 def paper_trades(summary):
     """Read just the paper-trades section of the existing operational recap."""
     try:
@@ -68,7 +71,7 @@ def session_screen(data, day):
     blocks = set(coverage["blockers"]) - OPTION_EVIDENCE_BLOCKERS
     if blocks:
         raise ValueError("Cached spot evidence is incomplete for the review — " + ", ".join(sorted(blocks)))
-    sweep = SweepRules()
+    sweep = SCREEN_SWEEP_RULES
     frame, = build_replay(data, day, sweep, ZoneRules(), start=day)
     return summarize_frame(frame, sweep)
 
@@ -127,7 +130,7 @@ class IntradayScreen:
         blockers.discard("calendar_or_spot_coverage_incomplete")  # Today's spot comes from the live feed.
         if blockers:
             raise ValueError("Research data quality check failed — " + ", ".join(sorted(blockers)))
-        self.sweep = SweepRules()
+        self.sweep = SCREEN_SWEEP_RULES
         replay = SpotReplay(data, self.sweep, ZoneRules())
         for past in prior:
             replay.advance(data, past)

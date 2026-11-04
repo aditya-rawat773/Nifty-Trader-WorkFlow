@@ -1538,7 +1538,7 @@ class Liquidity(unittest.TestCase):
     def test_research_planning_then_confirmation_and_restart_dedup(self):
         sd = load("trader-liquidity", "sweepday")
         chart = sd.TV
-        plan = {"side": "CE", "sweep_known_at": at("10:20").isoformat(), "deadline": at("10:30").isoformat(),
+        plan = {"side": "CE", "sweep_known_at": at("10:20").isoformat(), "deadline": at("10:50").isoformat(),
                 "trigger": 22720, "invalidation": 22703, "pool": 22710}
         confirmed = dict(plan, known="10:25", confirmed_at=at("10:25").isoformat(), price=22726.10,
                          stop=22702, variants=["LS-001", "LS-003"])
@@ -1551,7 +1551,7 @@ class Liquidity(unittest.TestCase):
             sd.notify_research(CFG, pending, at("10:21"), chart_drawn=True)
             self.assertEqual(send.call_count, 1)
             self.assertEqual(send.call_args.args[0], "QUANT RESEARCH · PLANNING LONG (CE)")
-            self.assertIn("close above 22,720.00 by 10:30 IST", send.call_args.args[1])
+            self.assertIn("close above 22,720.00 by 10:50 IST", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "planning.png")
 
             later = {"through": at("10:25"), "pending": [], "confirmations": [confirmed]}

@@ -265,7 +265,7 @@ class Experiment(unittest.TestCase):
         self.assertFalse(before["confirmations"])
         [plan] = before["pending"]
         self.assertEqual((plan["side"], plan["trigger"], plan["invalidation"]), ("CE", 103, 98))
-        self.assertEqual(plan["deadline"], current[3].end.isoformat())
+        self.assertEqual(plan["deadline"], current[7].end.isoformat())
         after = live.update(current[2].end, raw)
         self.assertFalse(after["pending"])
         self.assertEqual(after["confirmations"][0]["sweep_known_at"], plan["sweep_known_at"])
@@ -291,14 +291,33 @@ class Experiment(unittest.TestCase):
         data = replace(fixture(), sessions=(previous, SESSION, FUTURE), spot={previous_day: prior})
         for low, reason in ((97, "sweep_extreme_invalidated"), (100, "confirmation_expired")):
             live = IntradayScreen(data, DAY)
-            rows = [bar(0, 103, 100, 102), bar(1, 103, 98, 101),
-                    bar(2, 103, low, 102), bar(3, 103, 100, 102)]
+            rows = [bar(0, 103, 100, 102), bar(1, 103, 98, 101), bar(2, 103, low, 102)]
+            rows += [bar(i, 103, 100, 102) for i in range(3, 8)]
             raw = [b.as_ta() for b in rows]
             self.assertEqual(len(live.update(rows[1].end, raw)["pending"]), 1)
-            later = live.update(rows[3].end, raw)
+            later = live.update(rows[2 if low == 97 else 7].end, raw)
             self.assertFalse(later["pending"])
             self.assertFalse(later["confirmations"])
             self.assertEqual(later["rejections"][reason], 1)
+
+    def test_intraday_confirms_on_sixth_candle_but_not_seventh(self):
+        previous_day = DAY - timedelta(days=1)
+        previous = Session(previous_day, OPEN - timedelta(days=1), SESSION.closes - timedelta(days=1))
+        prior = tuple(Bar(at, 102, 110, 100, 102) for at in previous.starts())
+        data = replace(fixture(), sessions=(previous, SESSION, FUTURE), spot={previous_day: prior})
+        for qualifying in (7, 8):
+            live = IntradayScreen(data, DAY)
+            rows = [bar(i, 103, 100, 102) for i in range(9)]
+            rows[1] = bar(1, 103, 98, 101)
+            rows[qualifying] = bar(qualifying, 106, 101, 105)
+            raw = [b.as_ta() for b in rows]
+            before = live.update(rows[6].end, raw)
+            self.assertEqual(len(before["pending"]), 1)
+            self.assertFalse(before["confirmations"])
+            after = live.update(rows[8].end, raw)
+            self.assertFalse(after["pending"])
+            self.assertEqual([c["confirmed_at"] for c in after["confirmations"]],
+                             [rows[7].end.isoformat()] if qualifying == 7 else [])
 
     def test_walk_forward_boundaries(self):
         windows, holdout = folds(date(2024, 11, 4), DAY)
