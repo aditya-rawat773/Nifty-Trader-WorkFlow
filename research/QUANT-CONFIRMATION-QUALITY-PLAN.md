@@ -24,3 +24,9 @@ Run a sensitivity check by subtracting a fixed two basis points of entry price p
 Use the paired difference in mean spot R per session, including sessions with zero entries. Report the trade and session counts, target/stop/time-exit counts and the difference with a 95% interval from 5,000 circular moving-block bootstrap resamples of five consecutive sessions, seed 20261104. Apply the same resamples to both arms and both scenarios.
 
 Advance to a separate option-quote validation study only if the control has at least 60 entries, the filtered arm has at least 40, the unstressed paired 95% interval is entirely above zero, and the stressed mean difference is positive. Otherwise leave the hypothesis unvalidated. A spot pass alone does not authorize a live strategy change. Any later option study needs point-in-time contract and quote evidence and its own registered cost and execution rules.
+
+## 40% target-hit requirement
+
+Added 4 November 2026 at the user's request, before any prospective results. Preserve the 2R target, stop, execution assumptions, cohort, and original advancement conditions. The directional-close arm must also reach 2R on at least 40% of accepted entries to advance. Stops and timed exits remain in the denominator. Report both arms' hit rates and their 95% intervals using the same session resamples as above. A lower endpoint at or above 40% supports the minimum. An observed rate above 40% with an interval extending below it is provisional.
+
+The August–October baseline may be diagnosed descriptively by CE versus PE and by confirmation close in 09:30–10:59, 11:00–12:59, or 13:00–15:00 IST. Check sensitivity by using the next candle open for the same baseline confirmations with the same structure stop, 2R target, and 15:15 timed exit. Do not apply the directional-close filter, choose thresholds, or score a new candidate on those already inspected sessions.
