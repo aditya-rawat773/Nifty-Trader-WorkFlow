@@ -17,7 +17,7 @@ from quant_research.replay import ReplayDay
 from quant_research.review import IntradayScreen, session_screen
 from quant_research.statistics import folds, intervals, paired
 from quant_research.strategy import Candidate, Signal, SweepRules, Sweeps, VARIANTS, as_pool, filter_signal, opposing_space
-from research.quant_confirmation_quality import directional_close, sample_sessions, score_session
+from research.quant_confirmation_quality import directional_close, sample_sessions, score_session, target_hit_rate
 
 DAY = date(2026, 11, 3)
 OPEN = datetime.combine(DAY, time(9, 15))
@@ -240,6 +240,16 @@ class Execution(unittest.TestCase):
 
 
 class Experiment(unittest.TestCase):
+    def test_prospective_target_rate_counts_stops_and_timed_exits(self):
+        day = [("target", 2, 2), ("target", 2, 2), ("stop", -1, -1), ("time", 0, 0), ("time", 0, 0)]
+        result = target_hit_rate([day, [], day, [], day])
+        self.assertEqual(result["target_hit_rate"], 0.4)
+        self.assertEqual(result["target_hit_rate_ci_95"], [0.4, 0.4])
+        self.assertTrue(result["meets_target_rate"])
+        self.assertTrue(result["supports_minimum_rate"])
+        self.assertFalse(target_hit_rate([day[1:], day[1:]])["meets_target_rate"])
+        self.assertIsNone(target_hit_rate([[], []])["target_hit_rate"])
+
     def test_prospective_confirmation_quality_boundaries(self):
         self.assertTrue(directional_close(bar(2, 104, 100, 103), "CE"))
         self.assertFalse(directional_close(bar(2, 104, 100, 102.99), "CE"))

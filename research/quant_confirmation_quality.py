@@ -24,6 +24,7 @@ from sweep import outcome  # noqa: E402
 FIRST_DAY = date(2026, 11, 5)
 SESSION_COUNT = 40
 SEED = 20261104
+MIN_TARGET_HIT_RATE = 0.40
 
 
 def directional_close(bar, side):
@@ -87,6 +88,24 @@ def paired_difference(control, filtered, index):
             "paired_95_percent_interval": [quantile(draws, 0.025), quantile(draws, 0.975)]}
 
 
+def target_hit_rate(rows):
+    daily = [(sum(trade[0] == "target" for trade in day), len(day)) for day in rows]
+    hits, entries = map(sum, zip(*daily)) if daily else (0, 0)
+    if not entries:
+        return {"target_hit_rate": None, "target_hit_rate_ci_95": None,
+                "meets_target_rate": False, "supports_minimum_rate": False}
+    samples = []
+    for sample in cluster_draws(len(daily), SEED, samples=5000, block=5):
+        total = sum(daily[i][1] for i in sample)
+        if total:
+            samples.append(sum(daily[i][0] for i in sample) / total)
+    rate = hits / entries
+    low, high = quantile(samples, 0.025), quantile(samples, 0.975)
+    return {"target_hit_rate": rate, "target_hit_rate_ci_95": [low, high],
+            "meets_target_rate": rate >= MIN_TARGET_HIT_RATE,
+            "supports_minimum_rate": low is not None and low >= MIN_TARGET_HIT_RATE}
+
+
 def study(data, now):
     sessions = sample_sessions(data, now)
     days = {s.day for s in sessions}
@@ -102,15 +121,16 @@ def study(data, now):
         raise ValueError("Replay did not produce the complete registered sample.")
     base_n, filtered_n = sum(map(len, control)), sum(map(len, filtered))
     primary, stressed = paired_difference(control, filtered, 1), paired_difference(control, filtered, 2)
-    advance = (base_n >= 60 and filtered_n >= 40 and primary["paired_95_percent_interval"][0] > 0
-               and stressed["mean_spot_r_difference_per_session"] > 0)
     arms = {name: {"entries": sum(map(len, rows)), "active_sessions": sum(bool(day) for day in rows),
-                   "outcomes": Counter(t[0] for day in rows for t in day)}
+                   "outcomes": Counter(t[0] for day in rows for t in day), **target_hit_rate(rows)}
             for name, rows in (("control", control), ("directional_close", filtered))}
+    advance = (base_n >= 60 and filtered_n >= 40 and primary["paired_95_percent_interval"][0] > 0
+               and stressed["mean_spot_r_difference_per_session"] > 0 and arms["directional_close"]["meets_target_rate"])
     return {"sessions": [s.day.isoformat() for s in sessions], "data_checksums": data.checksums, **source_version(),
             "runner_checksum": sha256(Path(__file__).read_bytes()).hexdigest(),
             "spot_exit_checksum": sha256((SKILLS / "trader-liquidity/sweep.py").read_bytes()).hexdigest(), **arms,
-            "primary": primary, "stress": stressed, "decision": "advance_to_quote_study" if advance else "unvalidated"}
+            "minimum_target_hit_rate": MIN_TARGET_HIT_RATE, "primary": primary, "stress": stressed,
+            "decision": "advance_to_quote_study" if advance else "unvalidated"}
 
 
 def main(argv=None):
