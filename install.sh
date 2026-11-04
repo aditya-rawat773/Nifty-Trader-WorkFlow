@@ -28,6 +28,14 @@ for s in $SKILLS; do
   echo "installed $s"
 done
 
+# The sweep-day recap uses the same research rules and dated session calendar as the source runner.
+if [ -d "$SRC/quant_research" ]; then
+  mkdir -p "$DEST/trader-liquidity/quant_research/experiments" "$DEST/trader-liquidity/research"
+  cp "$SRC"/quant_research/*.py "$DEST/trader-liquidity/quant_research/"
+  cp "$SRC"/quant_research/experiments/*.py "$DEST/trader-liquidity/quant_research/experiments/"
+  cp "$SRC/research/nse-sessions-2024-2026.json" "$DEST/trader-liquidity/research/"
+fi
+
 for s in $RETIRED; do
   if [ -d "$DEST/$s" ]; then
     rm -rf "${DEST:?}/$s"

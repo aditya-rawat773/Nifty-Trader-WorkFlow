@@ -272,6 +272,16 @@ class Risk(unittest.TestCase):
         self.assertIn("no entries after", self.blocked(now=at("14:45")))
         self.assertIn("not open", self.blocked(now=at("10:25", datetime.date(2026, 10, 24))))
 
+    def test_archived_session_applies_only_to_replay(self):
+        now = at("10:25")
+        archived = (at("12:00"), at("15:30"))
+        live = dict(self.order, mode="live")
+        replay = dict(self.order, mode="replay")
+        self.assertEqual(check.check(live, CFG, ledger(), now, replay_session=archived)[0], "PASS")
+        verdict, blocks, _, _ = check.check(replay, CFG, ledger(), now, replay_session=archived)
+        self.assertEqual(verdict, "BLOCK")
+        self.assertTrue(any("outside the archived session" in block for block in blocks))
+
     def test_daily_and_duplicates(self):
         led = ledger()
         led["trades"] = [{"entry_time": "2026-10-22 09:40:00", "exit_time": "2026-10-22 10:00:00", "pnl": -6000.0}]
@@ -1488,6 +1498,49 @@ class Liquidity(unittest.TestCase):
         verdict, blocks, _, _ = check.check(order, CFG, {"cash": 200000, "positions": [], "trades": []}, at("09:27", dd["day"]))
         self.assertEqual(verdict, "BLOCK")
         self.assertTrue(any("no entries before 09:30" in b for b in blocks), blocks)
+
+    def test_research_eod_uses_existing_recap_and_claude_drawings(self):
+        sd = load("trader-liquidity", "sweepday")
+        chart = sd.TV
+        research = {"caption": "Quant Research (spot only) · 1 confirmation", "confirmations": [
+            {"candle": f"{D.isoformat()}T10:20:00", "known": "10:25", "price": 22726.10,
+             "side": "CE", "variants": ["LS-001", "LS-003"]}]}
+        report = {"session": D.isoformat(), "events": [], "close": 22726.10,
+                  "day_hl": (22600, 22800), "research_eod": research}
+        with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
+            shapes = chart.research_shapes(report)
+        self.assertEqual(len(shapes), 2)
+        self.assertEqual(shapes[1]["shape"], "text")
+        self.assertIn("10:25 · LS 001/003", shapes[1]["text"])
+        with mock.patch.object(chart, "LAYOUT", "/chart/another-layout/"):
+            self.assertEqual(chart.research_shapes(report), [])
+
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(N, "HOME", home), \
+                mock.patch.object(sd.L, "report", return_value="existing summary"), \
+                mock.patch.object(N, "load_ledger", return_value={"trades": []}), \
+                mock.patch.object(N, "notify") as notify, mock.patch.object(sd, "log"), \
+                mock.patch.object(sd, "tv_state", return_value=(True, "ok")), \
+                mock.patch.object(chart, "snapshot", return_value="fake-picture.png"):
+            path = sd.end_of_day(CFG, report, D)
+            with open(path) as file:
+                self.assertIn(research["caption"], file.read())
+            notify.assert_called_once()
+            self.assertIn(research["caption"], notify.call_args.args[1])
+            self.assertEqual(notify.call_args.kwargs["photo"], "fake-picture.png")
+            path = sd.end_of_day(CFG, report, D, replay=True, picture=False)
+            with open(path) as file:
+                self.assertNotIn(research["caption"], file.read())
+            notify.assert_called_once()
+
+    def test_research_eod_failure_does_not_raise(self):
+        sd = load("trader-liquidity", "sweepday")
+        source = mock.Mock()
+        source.completed_screen.side_effect = ValueError("incomplete bars")
+        data = {"now": at("15:30"), "today": []}
+        with mock.patch.object(sd, "research_review", return_value=source), mock.patch.object(sd, "log") as log:
+            self.assertIsNone(sd.research_eod(data, D))
+        source.completed_screen.assert_called_once_with(D, data["now"], data["today"])
+        log.assert_called_once_with("Quant Research recap unavailable: incomplete bars")
 
     def test_sweepday_pieces(self):
         sd = load("trader-liquidity", "sweepday")

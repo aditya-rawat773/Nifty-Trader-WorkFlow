@@ -6,6 +6,7 @@
     python3 sweepday.py install-schedule  # a LaunchAgent: weekdays 09:00 (holidays exit at once)
     python3 sweepday.py uninstall-schedule
     python3 sweepday.py schedule-status
+    python3 sweepday.py research-review --day YYYY-MM-DD
 
 What it does on its own: draws the liquidity map on the TradingView "Claude " layout, redraws it
 after every closed 5-minute bar (sweeps, held breaks, paper positions), notifies each trade stage
@@ -127,6 +128,26 @@ def notify_stage_alerts(cfg, o, alerts, tv_ok, replay=False):
         N.notify(title, msg, cfg, photo=photo)
 
 
+def research_review():
+    """Resolve the optional research package in the source tree or installed skill."""
+    source_root = os.path.abspath(os.path.join(HERE, "..", ".."))
+    if os.path.isdir(os.path.join(source_root, "quant_research")):
+        sys.path.insert(0, source_root)
+    from quant_research import review
+
+    return review
+
+
+def research_eod(d, day):
+    try:
+        research = research_review()
+        screen = research.completed_screen(day, d["now"], d["today"])
+        return {**screen, "caption": research.screen_caption(screen)}
+    except Exception as e:  # The existing summary still runs if research evidence or tooling is unavailable.
+        log("Quant Research recap unavailable: %s" % e)
+        return None
+
+
 def end_of_day(cfg, o, day, replay=False, picture=True):
     """The summary file, a picture of the session, one notification (a replay only logs)."""
     os.makedirs(N.path("sweepday"), exist_ok=True)
@@ -138,6 +159,9 @@ def end_of_day(cfg, o, day, replay=False, picture=True):
           "## Paper trades today", ""]
     L_ += ["- %s %s x%d: %s -> %s, %s, %s" % (t["entry_time"][11:16], t["name"], t["lots"], N.num(t["entry"]),
                                              N.num(t["exit"]), t["reason"], N.money(t["pnl"])) for t in trades] or ["- none"]
+    research = None if replay else o.get("research_eod")
+    if research:
+        L_ += ["", "## Quant Research", "", research["caption"], ""]
     pic = None
     ok = picture and tv_state()[0]
     if ok:
@@ -152,6 +176,8 @@ def end_of_day(cfg, o, day, replay=False, picture=True):
     pnl = sum(t["pnl"] for t in trades)
     msg = "%d sweeps (%d with a setup), %d held breaks; %d paper trades, %s" % (
         len(sweeps), sum(1 for e in sweeps if "none" not in e["setup"]), len(taken), len(trades), N.money(pnl))
+    if research:
+        msg += "\n\n" + research["caption"]
     if not replay:
         N.notify("NIFTY sweep day done", msg, cfg, photo=pic)      # Telegram gets the session picture too
     log("end of day: %s; summary %s" % (msg, path))
@@ -387,6 +413,9 @@ def _day(a):
         o, _ = L.read(d, cfg)
         N.write_json("liquidity.json", o)
         settle_paper(cfg)
+        research = research_eod(d, now.date())
+        if research:
+            o = dict(o, research_eod=research)
         if tv_state()[0]:
             L.draw_quietly(o, cfg)
         end_of_day(cfg, o, now.date())
@@ -453,8 +482,15 @@ def uninstall_schedule(a):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "research-review":
+        try:
+            return research_review().main(argv[1:])
+        except ImportError as e:
+            print("Quant Research is unavailable in this copy: %s" % e, file=sys.stderr)
+            return 2
     ap = argparse.ArgumentParser(description="The NIFTY sweep day in the background (paper only)")
-    ap.add_argument("cmd", choices=("run", "preflight", "install-schedule", "uninstall-schedule", "schedule-status", "replay"))
+    ap.add_argument("cmd", choices=("run", "preflight", "install-schedule", "uninstall-schedule", "schedule-status", "replay", "research-review"))
     ap.add_argument("--start", help="replay: first session, 'YYYY-MM-DD HH:MM' (default 09:00)")
     ap.add_argument("--end", help="replay: last session, YYYY-MM-DD")
     ap.add_argument("--yes", default="replay test", help="replay: the user's words, recorded on each paper fill")

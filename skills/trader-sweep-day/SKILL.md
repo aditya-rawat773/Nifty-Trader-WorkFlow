@@ -118,6 +118,8 @@ Same discipline: in order, stop at the first error, never work around a refusal.
 - Read `~/dayT/trader/sweepday/<date>.md`, the summary the job wrote. It holds the map, every sweep and break, the paper trades and the session picture path.
 - If it's missing (the job didn't run), produce the same from: `python3 "$LIQ/liquidity.py" scan --days 1` and `paper.py journal --day <date>`.
 - Send the picture with SendUserFile if the user wants to see it.
+- The completed-session Quant Research spot counts appear in the existing end-of-day recap and as purple annotations on the Claude TradingView layout. For an on-demand check, run `python3 "$LIQ/sweepday.py" research-review --day YYYY-MM-DD`.
+
 
 ## Stage 6: weekly review (on request)
 

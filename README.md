@@ -93,3 +93,9 @@ The tests run offline. They replay a recorded Dhan session (Oct 22 2026) through
 - **Expiries** always come from Dhan's expiry list. NIFTY weeklies expire on Tuesdays, or the previous trading day around holidays.
 - **NSE holidays for 2026** were checked against Dhan's daily bars. The 2027 list is provisional.
 - **Charges** are estimates and editable in `config.json`: ₹20 brokerage per order, STT 0.15% on sell premium, NSE 0.03503%, SEBI, 0.003% stamp duty on buys, and 18% GST.
+
+## End-of-day Quant Research
+
+The sweep-day recap includes a spot-only research screen for LS-001 through LS-005. The existing Telegram message carries the counts and the Claude TradingView chart shows a purple summary and confirmation labels. The review is separate from the frozen paper setup and uses the completed session's Dhan spot bars.
+
+For an on-demand review, run `python3 skills/trader-liquidity/sweepday.py research-review --day YYYY-MM-DD` from source. The installed sweep-day script supports the same subcommand. See the [research implementation notes](docs/research/IMPLEMENTATION_SUMMARY.md).

@@ -46,7 +46,7 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "lib")]
 import niftyopt as N  # noqa: E402
 
 
-def check(order, cfg, led, now, fresh=None):
+def check(order, cfg, led, now, fresh=None, *, replay_session=None):
     """(verdict, blocks, warnings, numbers). fresh: {'bid','ask','ltp'} or None. No I/O."""
     blocks, warns = [], []
     c = order.get("contract") or {}
@@ -138,7 +138,11 @@ def check(order, cfg, led, now, fresh=None):
     else:
         first, last = cfg["no_entries_before"], cfg["no_entries_after"]
     flat = order.get("flat_by") or cfg["flat_by"]
-    ms = N.market_status(now)
+    if replay_session is not None and order.get("mode") == "replay":
+        opens, closes = replay_session
+        ms = {"open": opens <= now < closes, "reason": "outside the archived session"}
+    else:
+        ms = N.market_status(now)
     if not ms["open"]:
         blocks.append("time: NSE is not open at %s IST (%s)" % (now.strftime("%a %H:%M"), ms["reason"]))
     else:

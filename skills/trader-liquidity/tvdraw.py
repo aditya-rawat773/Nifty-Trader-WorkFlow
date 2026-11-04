@@ -27,7 +27,8 @@ import subprocess
 import niftyopt as N
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LAYOUT = os.environ.get("TV_LAYOUT_PATH", "/chart/eM287QmV/")      # the "Claude " layout (id 209698565)
+CLAUDE_LAYOUT = "/chart/eM287QmV/"
+LAYOUT = os.environ.get("TV_LAYOUT_PATH", CLAUDE_LAYOUT)      # the "Claude " layout (id 209698565)
 SYMBOL = "NSE:NIFTY"
 STATE = "tv-liquidity-drawings.json"
 TICK = 0.05
@@ -56,6 +57,24 @@ def _rng(lo, hi):
 def pick(zones):
     """Up to 4 pools per side within 1 ATR: medium and strong, plus weak ones within 0.35 ATR."""
     return [z for z in zones if abs(z["dist_atr"]) <= 1.0 and (z["tier"] != "weak" or abs(z["dist_atr"]) <= 0.35)][:4]
+
+
+def research_shapes(o):
+    """Neutral annotations for the completed-session research recap."""
+    review = o.get("research_eod")
+    if not review or LAYOUT != CLAUDE_LAYOUT:
+        return []
+    lo, hi = o.get("day_hl") or (o["close"], o["close"])
+    color = "#a78bfa"
+    options = {"color": color, "fontsize": 10, "bold": True}
+    summary_price = hi + max(4, (hi - lo) * 0.12)
+    shapes = [{"shape": "text", "point": {"time": ts(o["session"], "09:15"), "price": round(summary_price, 2)},
+               "text": review["caption"], "overrides": options}]
+    for signal in review["confirmations"][-8:]:
+        variants = "/".join(name.removeprefix("LS-") for name in signal["variants"])
+        shapes.append({"shape": "text", "point": {"time": stamp_ts(signal["candle"]), "price": signal["price"]},
+                       "text": f"Research {signal['side']} · {signal['known']} · LS {variants}", "overrides": options})
+    return shapes
 
 
 def spec(o, trades=()):
@@ -195,7 +214,7 @@ def spec(o, trades=()):
         out.append({"shape": "text", "point": {"time": e_t, "price": top}, "text": label,
                     "overrides": {"color": col, "fontsize": 12, "bold": True, "fillBackground": True,
                                   "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}})
-    return out
+    return out + research_shapes(o)
 
 
 def add_shapes(st, day, upto):
