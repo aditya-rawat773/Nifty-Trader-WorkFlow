@@ -53,8 +53,9 @@ plan under the paper rules from `~/dayT/trader/config.json`. It places no option
   down (1R by default).
 - **Same-close signals:** LS-SWEEP, then LP-BREAKOUT, LP-PULLBACK,
   LP-SWEPT-PULLBACK, LP-REVERSAL.
-- **Which families it trades:** a plain `run` trades LS-SWEEP only. The tested
-  headline (all families) needs `--liquidity-patterns`.
+- **Which families it trades:** on this branch `run`, the scheduled job and
+  `research-review` use the full strategy (LS-SWEEP plus the four LP families), as
+  tested. Add `--ls-only` for LS-SWEEP alone.
 - **Telegram messages:** `Paper n · BUY CE/PE NOW` (levels from the confirmation
   close), `ENTERED at` the actual open, `TARGET HIT` / `STOP HIT` / `TIME EXIT`
   with R, `SKIP` with the reason, and `CANCEL` when the open moves the stop past
@@ -77,14 +78,14 @@ validated edge.** Don't install it while the live_nov trial runs (until 2 Dec).
 
 ## Commands
 
-Experimental liquidity strategies are opt-in on `dev/liquidity-pattern-strategy`:
-add `--liquidity-patterns` to a requested `sweepday.py run` or `research-review`.
-LP-BREAKOUT, LP-PULLBACK, LP-SWEPT-PULLBACK and LP-REVERSAL are separate from LS
+The experimental liquidity strategies are on by default on `dev/quant-1.5r`; add
+`--ls-only` to a requested `sweepday.py run` or `research-review` to leave them out
+(`--liquidity-patterns` is still accepted). LP-BREAKOUT, LP-PULLBACK, LP-SWEPT-PULLBACK and LP-REVERSAL are separate from LS
 filters, and chart/Telegram labels explicitly mark them experimental. They use
 the existing BSL/SSL map and create no paper orders. Defaults: 2-point break
 buffer, 2 consecutive acceptance closes, 5-point retest half-band, 6-bar break/
 retest/failure windows, 3-bar retest confirmation and 1-point structure-stop
-buffer. The scheduled command and ordinary runs retain LS-only behavior.
+buffer.
 
 ```bash
 python3 "$LIQ/sweepday.py" research-review --day YYYY-MM-DD

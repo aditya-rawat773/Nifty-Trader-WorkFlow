@@ -16,11 +16,13 @@ Research documentation describes [liquidity-led breakout acceptance,
 pullback continuation and failed-breakout reversal](docs/research/BREAKOUT_PULLBACK_REVERSAL_THEORY.md).
 Each starts from the same known BSL/SSL pool map; an optional pullback model also
 requires a fresh opposite-side sweep. An [experimental implementation](docs/research/LIQUIDITY_PATTERN_IMPLEMENTATION.md)
-is available on `dev/liquidity-pattern-strategy` with `--liquidity-patterns` on
-`sweepday.py run` or `research-review`. It adds separate LP-BREAKOUT, LP-PULLBACK,
+is on by default on `dev/quant-1.5r` for `sweepday.py run` and `research-review`
+(`--ls-only` leaves it out). It adds separate LP-BREAKOUT, LP-PULLBACK,
 LP-SWEPT-PULLBACK and LP-REVERSAL observations, chart annotations and fresh alerts.
-The default remains LS-only. No profitability study has been run for these models;
-their engineering defaults and rules are documented before any such results.
+On this branch the confirmations also feed a 1:1.5 spot paper plan
+(`quant_research/paper_plan.py`). Over 6 Nov 2023 – 4 Nov 2026 that plan made
++0.03R a trade before costs and −0.08R after realistic costs (1,763 trades, 39.3% wins):
+not a validated edge.
 
 ## Historical paper workflow
 

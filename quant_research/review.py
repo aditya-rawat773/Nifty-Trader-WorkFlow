@@ -201,11 +201,12 @@ class IntradayScreen:
         return screen
 
 
-def completed_screen(day, now, bars, *, plan_rules=None):
+def completed_screen(day, now, bars, *, include_patterns=False, plan_rules=None):
     """Use the sweep job's already-fetched closed spot bars plus archived context."""
     data = local_dataset()
     session = completed_session(data, now, day)
-    return session_screen(with_session_bars(data, session, bars), day, plan_rules=plan_rules)
+    return session_screen(with_session_bars(data, session, bars), day, include_patterns=include_patterns,
+                          plan_rules=plan_rules)
 
 
 def screen_caption(screen):
@@ -268,7 +269,10 @@ def main(argv=None):
     parser.add_argument("--day", type=date.fromisoformat, help="IST session date. Defaults to the latest closed session.")
     parser.add_argument("--spot", action="append", type=Path, help="Dhan spot archive or cache. Repeat to combine sources.")
     parser.add_argument("--fetch-spot", action="store_true", help="Fetch a missing completed session from Dhan into memory.")
-    parser.add_argument("--liquidity-patterns", action="store_true", help="Include experimental liquidity breakout/pullback/reversal observations.")
+    parser.add_argument("--liquidity-patterns", dest="liquidity_patterns", action="store_true", default=True,
+                        help="LS-SWEEP plus the LP families (the default; kept for old command lines).")
+    parser.add_argument("--ls-only", dest="liquidity_patterns", action="store_false",
+                        help="LS-SWEEP only, without the LP breakout/pullback/reversal families.")
     parser.add_argument("--sessions", type=Path, default=ROOT / "research/nse-sessions-2024-2026.json")
     args = parser.parse_args(argv)
     try:

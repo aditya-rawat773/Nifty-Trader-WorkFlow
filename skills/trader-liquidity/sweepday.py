@@ -133,10 +133,11 @@ def research_review():
     return review
 
 
-def research_eod(d, day):
+def research_eod(d, day, include_patterns=True):
     try:
         research = research_review()
-        screen = research.completed_screen(day, d["now"], d["today"], plan_rules=research.PlanRules.from_config(N.config()))
+        screen = research.completed_screen(day, d["now"], d["today"], include_patterns=include_patterns,
+                                           plan_rules=research.PlanRules.from_config(N.config()))
         return {**screen, "caption": research.screen_caption(screen)}
     except Exception as e:  # Report missing research evidence without fabricating a recap.
         log("Quant Research recap unavailable: %s" % e)
@@ -590,7 +591,7 @@ def _day(a):
     until = min(N.parse_hhmm(a.until), N.CLOSE)
     once = Once(cfg)
     last_bar, preopen_drawn, last_o = None, False, None
-    live_research = LiveResearch(include_patterns=getattr(a, "liquidity_patterns", False))
+    live_research = LiveResearch(include_patterns=getattr(a, "liquidity_patterns", True))
     log("Quant Research only; watching until %s IST" % until.strftime("%H:%M"))
     while True:
         now = N.now_ist()
@@ -705,7 +706,10 @@ def main(argv=None):
     ap.add_argument("cmd", choices=("run", "preflight", "install-schedule", "uninstall-schedule", "schedule-status", "research-review"))
     ap.add_argument("--every", type=int, default=60, help="run: seconds between checks")
     ap.add_argument("--until", default="15:30", help="run: stop watching at this IST time")
-    ap.add_argument("--liquidity-patterns", action="store_true", help="run: include experimental liquidity breakout/pullback/reversal observations")
+    ap.add_argument("--liquidity-patterns", dest="liquidity_patterns", action="store_true", default=True,
+                    help="run: LS-SWEEP plus the LP families (the default; kept for old command lines)")
+    ap.add_argument("--ls-only", dest="liquidity_patterns", action="store_false",
+                    help="run: LS-SWEEP only, without the LP breakout/pullback/reversal families")
     a = ap.parse_args(argv)
     if a.cmd == "schedule-status":
         print(schedule_text())

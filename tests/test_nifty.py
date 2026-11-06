@@ -1664,7 +1664,7 @@ class Liquidity(unittest.TestCase):
         data = {"now": at("15:30"), "today": []}
         with mock.patch.object(sd, "research_review", return_value=source), mock.patch.object(sd, "log") as log:
             self.assertIsNone(sd.research_eod(data, D))
-        source.completed_screen.assert_called_once_with(D, data["now"], data["today"],
+        source.completed_screen.assert_called_once_with(D, data["now"], data["today"], include_patterns=True,
                                                         plan_rules=source.PlanRules.from_config.return_value)
         log.assert_called_once_with("Quant Research recap unavailable: incomplete bars")
 
@@ -1784,7 +1784,9 @@ class Liquidity(unittest.TestCase):
                 mock.patch.object(review.Path, "read_text", side_effect=AssertionError("paper recap read")), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(sd.main(["research-review", "--day", D.isoformat()]), 0)
-            session_screen.assert_called_once_with(data, D, include_patterns=False, plan_rules=mock.ANY)
+            session_screen.assert_called_once_with(data, D, include_patterns=True, plan_rules=mock.ANY)
+            self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--ls-only"]), 0)
+            self.assertEqual(session_screen.call_args, mock.call(data, D, include_patterns=False, plan_rules=mock.ANY))
             self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--liquidity-patterns"]), 0)
             self.assertEqual(session_screen.call_args, mock.call(data, D, include_patterns=True, plan_rules=mock.ANY))
         self.assertIn("NIFTY Quant Research review", output.getvalue())
@@ -1841,7 +1843,14 @@ class Liquidity(unittest.TestCase):
         self.assertTrue(run.call_args.args[0].liquidity_patterns)
         with mock.patch.object(sd, "run", return_value=0) as run:
             self.assertEqual(sd.main(["run"]), 0)
+        self.assertTrue(run.call_args.args[0].liquidity_patterns)       # the full strategy is the default
+        with mock.patch.object(sd, "run", return_value=0) as run:
+            self.assertEqual(sd.main(["run", "--ls-only"]), 0)
         self.assertFalse(run.call_args.args[0].liquidity_patterns)
+        source = mock.Mock()
+        with mock.patch.object(sd, "research_review", return_value=source):
+            sd.research_eod({"now": at("15:30"), "today": []}, D, include_patterns=False)
+        self.assertFalse(source.completed_screen.call_args.kwargs["include_patterns"])
 
     def test_confirmation_alert_attaches_fresh_chart_and_falls_back_to_text(self):
         sd = load("trader-liquidity", "sweepday")
