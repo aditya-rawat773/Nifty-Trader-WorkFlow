@@ -12,6 +12,11 @@ State is saved to `~/dayT/trader/quant-research.json`; session recaps go to
 `~/dayT/trader/quant-research/YYYY-MM-DD.md`. The legacy paper `replay` CLI is disabled.
 The historical reports and strategy source below are retained for comparison.
 
+Research documentation now also describes [breakout acceptance, pullback continuation
+and failed-breakout reversal](docs/research/BREAKOUT_PULLBACK_REVERSAL_THEORY.md).
+These are proposed models with hypothetical examples, separate from the enabled
+sweep signals. Their thresholds and evaluation plan still need pre-registration.
+
 ## Historical paper workflow
 
 These skills are adapted from [Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill) for one job: **buying NIFTY 50 index options (CE / PE)** and **paper trading** them. Market data comes from the **Dhan v2 Data APIs**, not Yahoo.

@@ -16,6 +16,14 @@ modules remain as dependencies without their former `SKILL.md` registrations.
 No live installation or schedule change is part of preparing this branch.
 The confirmation-quality study and all signal definitions remain unchanged.
 
+## Additional theory, recorded 6 November 2026
+
+[Breakout, pullback and reversal theory](BREAKOUT_PULLBACK_REVERSAL_THEORY.md)
+documents three proposed research families alongside the existing same-candle
+sweep. It defines observable sequences, timing, hypothetical examples and
+requirements for a later pre-registered study. This is documentation only;
+there are no additional implemented signals or experimental alerts.
+
 ## Original combined integration
 
 The research branch adds point-in-time levels and zones, liquidity-pool lifecycles, five standalone sweep variants, an offline quote and candle simulator, a research portfolio policy, walk-forward statistics, typed specialist review and a content-addressed experiment store. This integration uses the sweep-day job's existing end-of-day summary, TradingView snapshot and Telegram delivery. It adds research context after the paper settlement pass.
