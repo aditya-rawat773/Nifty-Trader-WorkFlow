@@ -42,6 +42,15 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
 
 ## Commands
 
+Experimental liquidity strategies are opt-in on `dev/liquidity-pattern-strategy`:
+add `--liquidity-patterns` to a requested `sweepday.py run` or `research-review`.
+LP-BREAKOUT, LP-PULLBACK, LP-SWEPT-PULLBACK and LP-REVERSAL are separate from LS
+filters, and chart/Telegram labels explicitly mark them experimental. They use
+the existing BSL/SSL map and create no paper orders. Defaults: 2-point break
+buffer, 2 consecutive acceptance closes, 5-point retest half-band, 6-bar break/
+retest/failure windows, 3-bar retest confirmation and 1-point structure-stop
+buffer. The scheduled command and ordinary runs retain LS-only behavior.
+
 ```bash
 python3 "$LIQ/sweepday.py" research-review --day YYYY-MM-DD
 python3 "$LIQ/sweepday.py" schedule-status

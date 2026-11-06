@@ -1735,15 +1735,68 @@ class Liquidity(unittest.TestCase):
         with mock.patch.object(review, "read_dataset", return_value=data), \
                 mock.patch.object(review, "local_spot_paths", return_value=[]), \
                 mock.patch.object(review, "completed_session", return_value=session), \
-                mock.patch.object(review, "session_screen", return_value=screen), \
+                mock.patch.object(review, "session_screen", return_value=screen) as session_screen, \
                 mock.patch.object(review.N, "load_ledger", side_effect=AssertionError("paper ledger called")), \
                 mock.patch.object(review.Path, "read_text", side_effect=AssertionError("paper recap read")), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(sd.main(["research-review", "--day", D.isoformat()]), 0)
+            session_screen.assert_called_once_with(data, D)
+            self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--liquidity-patterns"]), 0)
+            self.assertEqual(session_screen.call_args, mock.call(data, D, include_patterns=True))
         self.assertIn("NIFTY Quant Research review", output.getvalue())
         self.assertIn("LS-001  1 passed", output.getvalue())
         self.assertIn("confirmation expired  2", output.getvalue())
         self.assertNotIn("Paper", output.getvalue())
+
+    def test_experimental_liquidity_alerts_chart_and_restart_checkpoint(self):
+        sd = load("trader-liquidity", "sweepday")
+        plan = {"pattern_id": "pool/LP-PULLBACK", "family": "LP-PULLBACK", "side": "CE", "pool": 22700,
+                "opened_at": at("10:20").isoformat(), "deadline": at("10:35").isoformat(),
+                "trigger": 22715, "invalidation": 22701}
+        signal = dict(plan, confirmed_at=at("10:25").isoformat(), price=22717, stop=22700)
+        patterns = {"counts": {"LP-PULLBACK": 0}, "pending": [plan], "confirmations": []}
+        screen = {"through": at("10:20"), "caption": "Quant Research", "confirmations": [],
+                  "patterns": patterns}
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(N, "HOME", home), \
+                mock.patch.object(N, "telegram", return_value=True) as send, mock.patch.object(sd, "log"), \
+                mock.patch.object(sd.TV, "LAYOUT", sd.TV.CLAUDE_LAYOUT), \
+                mock.patch.object(sd.TV, "snapshot", return_value="pattern.png") as snapshot:
+            sd.notify_research(CFG, screen, at("10:21"), chart_drawn=True)
+            sd.notify_research(CFG, screen, at("10:21"), chart_drawn=True)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0], "EXPERIMENTAL LP-PULLBACK WATCH (CE)")
+            self.assertIn("Close above 22,715.00", send.call_args.args[1])
+            self.assertEqual(snapshot.call_args.kwargs["through"], "10:40")
+            observation = {"session": D.isoformat(), "close": 22710, "research": screen}
+            shapes = sd.TV.research_shapes(observation)
+            self.assertTrue(any("Experimental LP-PULLBACK" in shape.get("text", "") for shape in shapes))
+            self.assertTrue(any(shape["shape"] == "rectangle" for shape in shapes))
+            later = dict(screen, through=at("10:25"), patterns=dict(patterns, pending=[], confirmations=[signal]))
+            sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
+            sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args.args[0], "EXPERIMENTAL LP-PULLBACK CONFIRMED (CE)")
+            self.assertIn("stop reference · 22,700.00", send.call_args.args[1])
+            shapes = sd.TV.research_shapes(dict(observation, research=later))
+            self.assertTrue(any("Experimental LP-PULLBACK · CE confirmed" in shape.get("text", "") for shape in shapes))
+            self.assertFalse(any(shape["shape"] == "rectangle" for shape in shapes))
+
+    def test_pattern_opt_in_reaches_live_screen_and_review_without_orders(self):
+        sd = load("trader-liquidity", "sweepday")
+        review = mock.Mock()
+        review.screen_caption.return_value = "Quant and experimental liquidity"
+        review.IntradayScreen.return_value.update.return_value = {"complete": False}
+        with mock.patch.object(sd, "research_review", return_value=review):
+            tracker = sd.LiveResearch(include_patterns=True)
+            result = tracker.update({"day": D, "now": at("10:00"), "today": []})
+        self.assertEqual(result["caption"], "Quant and experimental liquidity")
+        review.IntradayScreen.assert_called_once_with(review.local_dataset.return_value, D, include_patterns=True)
+        with mock.patch.object(sd, "run", return_value=0) as run:
+            self.assertEqual(sd.main(["run", "--liquidity-patterns"]), 0)
+        self.assertTrue(run.call_args.args[0].liquidity_patterns)
+        with mock.patch.object(sd, "run", return_value=0) as run:
+            self.assertEqual(sd.main(["run"]), 0)
+        self.assertFalse(run.call_args.args[0].liquidity_patterns)
 
     def test_confirmation_alert_attaches_fresh_chart_and_falls_back_to_text(self):
         sd = load("trader-liquidity", "sweepday")

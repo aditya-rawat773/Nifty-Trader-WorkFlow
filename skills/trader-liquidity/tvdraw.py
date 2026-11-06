@@ -73,12 +73,13 @@ def research_confirmed_lines(setup):
     confirmed = stamp_ts(setup["confirmed_at"])
     # The trigger line starts where the confirmation was known, as the liquidity setup line does.
     end = confirmed + 600
+    label = setup["family"] if "family" in setup else "Trade %s" % setup["trade_number"]
     return [{"shape": "trend_line", "point": {"time": confirmed, "price": price},
              "point2": {"time": end, "price": price}, "text": text,
              "overrides": {"linecolor": color, "textcolor": "#e2e8f0", "linewidth": width, "linestyle": style,
                            "showLabel": True, "fontsize": 12}}
             for price, text, color, width, style in (
-                (setup["trigger"], "Trade %s · %s confirmed · %s" % (setup["trade_number"], side, N.num(setup["trigger"])),
+                (setup["trigger"], "%s · %s confirmed · %s" % (label, side, N.num(setup["trigger"])),
                  GREEN if side == "CE" else RED, 2, 0),
                 (setup["stop"], "Quant stop ref. %s" % N.num(setup["stop"]), "#a78bfa", 1, 2))]
 
@@ -112,6 +113,19 @@ def research_shapes(o):
                        "overrides": options})
     for signal in confirmations[-2:]:
         shapes.extend(research_confirmed_lines(signal))
+    patterns = review.get("patterns", {})
+    if patterns:
+        shapes.append({"shape": "text", "point": {"time": ts(o["session"], "09:15"),
+                       "price": round(summary_price + max(6, (hi - lo) * 0.08), 2)},
+                       "text": "Experimental liquidity · " + " · ".join(
+                           f"{name} {count}" for name, count in patterns["counts"].items()), "overrides": options})
+    for plan in patterns.get("pending", ())[-4:]:
+        text = "Experimental %s · %s\n5m close %s %s" % (
+            plan["family"], plan["side"], "above" if plan["side"] == "CE" else "below", N.num(plan["trigger"]))
+        shapes.append(watch_box(stamp_ts(plan["opened_at"]), stamp_ts(plan["deadline"]),
+                                plan["trigger"], plan["invalidation"], text, plan["side"] == "PE"))
+    for signal in patterns.get("confirmations", ())[-2:]:
+        shapes.extend(research_confirmed_lines(dict(signal, family="Experimental " + signal["family"])))
     return shapes
 
 

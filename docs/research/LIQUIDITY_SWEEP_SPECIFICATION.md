@@ -21,5 +21,6 @@ describes additional research paths from a known BSL or SSL pool: accepted break
 held retests, a fresh opposite-side sweep during a retest, and later failed-break
 reversals. A consumed pool remains consumed; later observations refer to its
 episode record rather than publishing it again as fresh liquidity. These are
-documentation-only hypotheses. The LS engine, filters and signal rules above
-are unchanged.
+experimental hypotheses with an [opt-in version-1 implementation](LIQUIDITY_PATTERN_IMPLEMENTATION.md).
+The LS engine, filters and signal rules above are unchanged; these families have
+their own LP names, rules and observation records.

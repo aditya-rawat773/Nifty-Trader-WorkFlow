@@ -12,12 +12,15 @@ State is saved to `~/dayT/trader/quant-research.json`; session recaps go to
 `~/dayT/trader/quant-research/YYYY-MM-DD.md`. The legacy paper `replay` CLI is disabled.
 The historical reports and strategy source below are retained for comparison.
 
-Research documentation now also describes [liquidity-led breakout acceptance,
+Research documentation describes [liquidity-led breakout acceptance,
 pullback continuation and failed-breakout reversal](docs/research/BREAKOUT_PULLBACK_REVERSAL_THEORY.md).
 Each starts from the same known BSL/SSL pool map; an optional pullback model also
-requires a fresh opposite-side sweep. These are proposed models with hypothetical
-examples, separate from the enabled sweep signals. Their thresholds and evaluation
-plan still need pre-registration.
+requires a fresh opposite-side sweep. An [experimental implementation](docs/research/LIQUIDITY_PATTERN_IMPLEMENTATION.md)
+is available on `dev/liquidity-pattern-strategy` with `--liquidity-patterns` on
+`sweepday.py run` or `research-review`. It adds separate LP-BREAKOUT, LP-PULLBACK,
+LP-SWEPT-PULLBACK and LP-REVERSAL observations, chart annotations and fresh alerts.
+The default remains LS-only. No profitability study has been run for these models;
+their engineering defaults and rules are documented before any such results.
 
 ## Historical paper workflow
 

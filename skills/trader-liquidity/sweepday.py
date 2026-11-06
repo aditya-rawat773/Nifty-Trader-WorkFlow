@@ -146,10 +146,11 @@ def research_eod(d, day):
 class LiveResearch:
     """Maintain the enabled Quant Research screen from completed spot bars."""
 
-    def __init__(self):
+    def __init__(self, *, include_patterns=False):
         self.tracker = None
         self.screen = None
         self.error = None
+        self.include_patterns = include_patterns
 
     def update(self, data):
         if self.screen and self.screen["complete"]:
@@ -158,7 +159,7 @@ class LiveResearch:
             review = research_review()
             if self.tracker is None:
                 day = data["day"]
-                self.tracker = review.IntradayScreen(review.local_dataset(), day)
+                self.tracker = review.IntradayScreen(review.local_dataset(), day, include_patterns=self.include_patterns)
             screen = self.tracker.update(data["now"], data["today"])
             self.screen = {**screen, "caption": review.screen_caption(screen)}
             self.error = None
@@ -227,6 +228,31 @@ def research_messages(screen):
             }[reason]
         title = f"Trade {watch['trade_number']} · QUANT {status} ({side})"
         yield title, f"{session} · {through:%H:%M} IST · {detail}.", "closed", side
+    yield from pattern_messages(screen)
+
+
+def pattern_messages(screen):
+    """Experimental families remain distinct from the registered LS signals."""
+    stamp = screen["through"].isoformat()
+    patterns = screen.get("patterns", {})
+    for plan in patterns.get("pending", ()):
+        if plan["opened_at"] == stamp:
+            long = plan["side"] == "CE"
+            yield (f"EXPERIMENTAL {plan['family']} WATCH ({plan['side']})",
+                   f"NIFTY spot · {screen['through']:%d %b %H:%M} IST\n"
+                   f"Pool · {N.num(plan['pool'])}\n"
+                   f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}\n"
+                   f"Invalidation · {N.num(plan['invalidation'])}\n"
+                   f"Deadline · {N.now_ist(plan['deadline']):%H:%M} IST",
+                   "planning", plan["side"])
+    for signal in patterns.get("confirmations", ()):
+        if signal["confirmed_at"] == stamp:
+            yield (f"EXPERIMENTAL {signal['family']} CONFIRMED ({signal['side']})",
+                   f"NIFTY spot · {screen['through']:%d %b %H:%M} IST\n"
+                   f"Pool · {N.num(signal['pool'])}\n"
+                   f"Confirming close · {N.num(signal['price'])}\n"
+                   f"Structure stop reference · {N.num(signal['stop'])}\n"
+                   "Research observation; no option fill.", "confirmed", signal["side"])
 
 
 def notify_research(cfg, screen, now, *, chart_drawn=False):
@@ -251,8 +277,11 @@ def notify_research(cfg, screen, now, *, chart_drawn=False):
                 out = N.path("charts/quant-research-%s.png" % through.strftime("%Y%m%d-%H%M"))
                 os.makedirs(os.path.dirname(out), exist_ok=True)
                 # Include the whole new watch box and one candle of room for its label.
-                deadline = max((N.now_ist(p["deadline"]) for p in screen.get("pending", ())
-                                if p["sweep_known_at"] == through.isoformat()), default=through + STEP)
+                deadlines = [N.now_ist(p["deadline"]) for p in screen.get("pending", ())
+                             if p["sweep_known_at"] == through.isoformat()]
+                deadlines += [N.now_ist(p["deadline"]) for p in screen.get("patterns", {}).get("pending", ())
+                              if p["opened_at"] == through.isoformat()]
+                deadline = max(deadlines, default=through + STEP)
                 right = min(max(through + 3 * STEP, deadline + STEP), through.replace(hour=15, minute=30))
                 left = max(through - 15 * STEP, datetime.datetime.combine(through.date(), N.OPEN))
                 photo = TV.snapshot(through.date(), out, through=right.strftime("%H:%M"), since=left.strftime("%H:%M"))
@@ -511,7 +540,7 @@ def _day(a):
     until = min(N.parse_hhmm(a.until), N.CLOSE)
     once = Once(cfg)
     last_bar, preopen_drawn, last_o = None, False, None
-    live_research = LiveResearch()
+    live_research = LiveResearch(include_patterns=getattr(a, "liquidity_patterns", False))
     log("Quant Research only; watching until %s IST" % until.strftime("%H:%M"))
     while True:
         now = N.now_ist()
@@ -626,6 +655,7 @@ def main(argv=None):
     ap.add_argument("cmd", choices=("run", "preflight", "install-schedule", "uninstall-schedule", "schedule-status", "research-review"))
     ap.add_argument("--every", type=int, default=60, help="run: seconds between checks")
     ap.add_argument("--until", default="15:30", help="run: stop watching at this IST time")
+    ap.add_argument("--liquidity-patterns", action="store_true", help="run: include experimental liquidity breakout/pullback/reversal observations")
     a = ap.parse_args(argv)
     if a.cmd == "schedule-status":
         print(schedule_text())

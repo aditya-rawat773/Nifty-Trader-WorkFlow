@@ -7,6 +7,7 @@ from statistics import mean
 from .execution import Portfolio, simulate
 from .levels import Frames, ZoneBook, extremes, level
 from .strategy import Decision, Sweeps, as_pool, filter_signal, zone_pool
+from .liquidity_patterns import LiquidityPatterns
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class ReplayDay:
     candidates: tuple | int
     signals: tuple
     rejected: tuple
+    patterns: dict | None = None
 
 
 def period_keys(day):
@@ -31,10 +33,11 @@ def period_keys(day):
 class SpotReplay:
     """Shared historical context for replay and the current live session."""
 
-    def __init__(self, dataset, sweep_rules, zone_rules, *, boundary_pools=False):
+    def __init__(self, dataset, sweep_rules, zone_rules, *, boundary_pools=False, pattern_rules=None):
         self.sweep_rules = sweep_rules
         self.zone_rules = zone_rules
         self.boundary_pools = boundary_pools
+        self.pattern_rules = pattern_rules
         self.weeks, self.months = defaultdict(list), defaultdict(list)
         self.previous = None
         coverage = dataset.provenance.get("calendar_coverage")
@@ -74,6 +77,7 @@ class OpenSession:
         self.atr = mean(replay.ranges) if replay.ranges else 1
         self.frames = Frames(session)
         self.sweeps = Sweeps(replay.sweep_rules)
+        self.patterns = LiquidityPatterns(session, replay.pattern_rules) if replay.pattern_rules is not None else None
         self.book = replay.previous[1] if replay.previous is not None else ZoneBook(replay.zone_rules)
         self.book.keep_history = keep_history
         self.book.history.clear()
@@ -126,6 +130,8 @@ class OpenSession:
                     sweeps.set_pool(replace(pool, status="expired", last_eligible_at=bar.start), bar.start)
             for pool in active.values():
                 sweeps.add(pool)
+        if self.patterns is not None:
+            self.patterns.update(bar, tuple(sweeps.pools.values()), book.active(bar.start))
         sweeps.update(bar, pre_sweep_zones, regime)
         pending_breaks = tuple(z for z in book.current.values() if z.status == "pending_break")
         book.observe(bar, self.atr)
@@ -150,10 +156,13 @@ class OpenSession:
                          self.baseline + tuple(book.history) if history else (),
                          tuple(sweeps.pool_history) if history else (), tuple(book.events) if history else (),
                          tuple(sweeps.candidates) if history else len(sweeps.candidates),
-                         tuple(sweeps.signals), tuple(sweeps.rejections))
+                         tuple(sweeps.signals), tuple(sweeps.rejections),
+                         self.patterns.snapshot() if self.patterns is not None else None)
 
     def finish(self):
         self.sweeps.end_session(self.session.closes)
+        if self.patterns is not None:
+            self.patterns.finish(min(self.session.closes, self.patterns.cutoff))
         replay, bars, book = self.replay, tuple(self.bars), self.book
         hi, lo = max(b.h for b in bars), min(b.l for b in bars)
         prior_close = replay.previous[0][-1].c if replay.previous else bars[0].o
@@ -166,8 +175,9 @@ class OpenSession:
         return result
 
 
-def build_replay(dataset, end, sweep_rules, zone_rules, *, boundary_pools=False, history_days=(), start=None):
-    replay = SpotReplay(dataset, sweep_rules, zone_rules, boundary_pools=boundary_pools)
+def build_replay(dataset, end, sweep_rules, zone_rules, *, boundary_pools=False, history_days=(), start=None,
+                 pattern_rules=None):
+    replay = SpotReplay(dataset, sweep_rules, zone_rules, boundary_pools=boundary_pools, pattern_rules=pattern_rules)
     for session in dataset.sessions:
         if session.day > end:
             break

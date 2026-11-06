@@ -459,3 +459,152 @@ class Experiment(unittest.TestCase):
             self.assertTrue(before)
             self.assertTrue(all("exit" not in row for row in before))
             self.assertTrue(all("exit" in row for row in after))
+
+
+class LiquidityPatternStrategies(unittest.TestCase):
+    def setUp(self):
+        from quant_research.liquidity_patterns import LiquidityPatterns, PatternRules
+        self.rules = PatternRules(break_buffer=1, band=3)
+        self.session = Session(DAY, OPEN.replace(minute=30), SESSION.closes)
+        self.engine = LiquidityPatterns(self.session, self.rules)
+        self.origin = pool(side='resistance', known=self.session.opens - STEP)
+
+    def candle(self, i, high, low, close):
+        return Bar(self.session.opens + i * STEP, close, high, low, close)
+
+    def test_breakout_and_two_pullback_families_with_frozen_destination(self):
+        fresh = pool(102, 'support', self.session.opens + STEP)
+        destination = pool(115, 'resistance', self.session.opens - STEP)
+        pools = (self.origin, fresh, destination)
+        rows = [self.candle(0, 105, 99, 104), self.candle(1, 107, 103, 106),
+                self.candle(2, 104, 100, 103), self.candle(3, 108, 101, 105)]
+        for row in rows:
+            self.engine.update(row, pools, ())
+        signals = self.engine.snapshot()['confirmations']
+        self.assertEqual([(s['family'], s['side'], s['stop']) for s in signals],
+                         [('LP-BREAKOUT', 'CE', 98), ('LP-PULLBACK', 'CE', 99),
+                          ('LP-SWEPT-PULLBACK', 'CE', 99)])
+        self.assertEqual(signals[0]['confirmed_at'], rows[1].end.isoformat())
+        self.assertEqual(signals[0]['trigger'], 101)
+        self.assertEqual(signals[0]['destination']['price'], 115)
+        self.assertEqual(signals[-1]['fresh_pool_id'], fresh.pool_id)
+        self.assertEqual(len({s['pattern_id'] for s in signals}), 3)
+        self.assertTrue(all(s['pool_id'] == self.origin.pool_id for s in signals))
+        self.engine.update(self.candle(4, 109, 103, 106), pools, ())
+        self.assertEqual(len(self.engine.signals), 3)
+
+    def test_mirrored_bearish_breakout_and_plain_retest(self):
+        self.origin = pool(side='support', known=self.session.opens - STEP)
+        for row in (self.candle(0, 101, 95, 96), self.candle(1, 97, 93, 94),
+                    self.candle(2, 100, 96, 97), self.candle(3, 99, 92, 95)):
+            self.engine.update(row, (self.origin,), ())
+        self.assertEqual([(s['family'], s['side'], s['stop']) for s in self.engine.signals],
+                         [('LP-BREAKOUT', 'PE', 102), ('LP-PULLBACK', 'PE', 101)])
+        self.assertIn('no_fresh_opposite_pool', [d['reason'] for d in self.engine.decisions])
+
+    def test_failure_retest_and_reversal_are_three_distinct_candles(self):
+        for row in (self.candle(0, 105, 99, 104), self.candle(1, 107, 103, 106),
+                    self.candle(2, 104, 97, 98)):
+            self.engine.update(row, (self.origin,), ())
+        self.assertEqual([s['family'] for s in self.engine.signals], ['LP-BREAKOUT'])
+        self.engine.update(self.candle(3, 101, 96, 98), (self.origin,), ())
+        self.assertEqual(self.engine.snapshot()['pending'][0]['family'], 'LP-REVERSAL')
+        self.engine.update(self.candle(4, 99, 94, 95), (self.origin,), ())
+        self.assertEqual([(s['family'], s['side'], s['stop']) for s in self.engine.signals],
+                         [('LP-BREAKOUT', 'CE', 98), ('LP-REVERSAL', 'PE', 102)])
+        self.assertEqual(self.engine.signals[0]['confirmed_at'], (self.session.opens + 2 * STEP).isoformat())
+
+    def test_reversal_can_follow_break_that_never_achieved_acceptance(self):
+        for row in (self.candle(0, 105, 99, 104), self.candle(1, 104, 97, 98),
+                    self.candle(2, 101, 96, 98), self.candle(3, 99, 94, 95)):
+            self.engine.update(row, (self.origin,), ())
+        self.assertEqual([(s['family'], s['side']) for s in self.engine.signals], [('LP-REVERSAL', 'PE')])
+
+    def test_retest_invalidation_wins_over_confirmation_and_no_retry(self):
+        rows = [self.candle(0, 105, 99, 104), self.candle(1, 107, 103, 106),
+                self.candle(2, 104, 100, 103), self.candle(3, 108, 99, 105),
+                self.candle(4, 110, 101, 108)]
+        for row in rows:
+            self.engine.update(row, (self.origin,), ())
+        self.assertEqual([s['family'] for s in self.engine.signals], ['LP-BREAKOUT'])
+        self.assertIn('retest_extreme_invalidated', [d['reason'] for d in self.engine.decisions])
+
+    def test_pool_publication_ties_and_consumed_opposite_pool_do_not_qualify(self):
+        self.engine.update(self.candle(0, 105, 99, 104),
+                           (replace(self.origin, known_at=self.session.opens),), ())
+        self.assertFalse(self.engine.episodes)
+        self.engine.update(self.candle(1, 107, 103, 106), (self.origin,), ())
+        self.engine.update(self.candle(2, 108, 104, 107), (self.origin,), ())
+        fresh = pool(102, 'support', self.session.opens + 3 * STEP)
+        self.engine.update(self.candle(3, 104, 100, 103), (self.origin, fresh), ())
+        self.engine.update(self.candle(4, 108, 101, 105), (self.origin, fresh), ())
+        self.assertNotIn('LP-SWEPT-PULLBACK', [s['family'] for s in self.engine.signals])
+        consumed = replace(pool(102, 'support', self.session.opens - STEP), status='consumed')
+        other = type(self.engine)(self.session, self.rules)
+        for row in (self.candle(0, 105, 99, 104), self.candle(1, 107, 103, 106),
+                    self.candle(2, 104, 100, 103), self.candle(3, 108, 101, 105)):
+            other.update(row, (self.origin, consumed), ())
+        self.assertNotIn('LP-SWEPT-PULLBACK', [s['family'] for s in other.signals])
+        self.assertEqual(len(other.episodes), 1)
+
+    def test_deadline_is_inclusive_and_late_confirmation_expires(self):
+        rows = [self.candle(0, 105, 99, 104), self.candle(1, 107, 103, 106),
+                self.candle(2, 104, 100, 103), self.candle(3, 104, 101, 103),
+                self.candle(4, 104, 101, 103), self.candle(5, 106, 101, 105)]
+        for row in rows:
+            self.engine.update(row, (self.origin,), ())
+        self.assertIn('LP-PULLBACK', [s['family'] for s in self.engine.signals])
+        other = type(self.engine)(self.session, self.rules)
+        for row in rows[:-1] + [self.candle(5, 104, 101, 103), self.candle(6, 108, 101, 106)]:
+            other.update(row, (self.origin,), ())
+        self.assertNotIn('LP-PULLBACK', [s['family'] for s in other.signals])
+        self.assertIn('confirmation_expired', [d['reason'] for d in other.decisions])
+
+    def test_invalid_parameters_and_gaps_fail_without_advancing(self):
+        from quant_research.liquidity_patterns import PatternRules
+        for values in ({'band': float('nan')}, {'confirmation_bars': 0}, {'acceptance_closes': 1}):
+            with self.assertRaises(ValueError):
+                PatternRules(**values)
+        with self.assertRaisesRegex(ValueError, 'session open'):
+            self.engine.update(self.candle(1, 105, 99, 104), (), ())
+        self.engine.update(self.candle(0, 105, 99, 104), (self.origin,), ())
+        with self.assertRaisesRegex(ValueError, 'contiguous'):
+            self.engine.update(self.candle(2, 108, 104, 107), (self.origin,), ())
+        self.assertEqual(self.engine.last, self.session.opens + STEP)
+
+    def test_session_cutoff_closes_watches_without_late_signal(self):
+        from quant_research.liquidity_patterns import LiquidityPatterns
+        short = Session(DAY, OPEN.replace(hour=14, minute=45), SESSION.closes)
+        engine = LiquidityPatterns(short, self.rules)
+        p = pool(side='resistance', known=short.opens - STEP)
+        rows = [Bar(short.opens+i*STEP, c, h, l, c) for i, (h, l, c) in enumerate(
+            ((105, 99, 104), (107, 103, 106), (104, 100, 103), (108, 101, 105)))]
+        for row in rows:
+            engine.update(row, (p,), ())
+        self.assertEqual([s['family'] for s in engine.signals], ['LP-BREAKOUT'])
+        self.assertFalse(engine.snapshot()['pending'])
+        self.assertIn('confirmation_window_ended', [d['reason'] for d in engine.decisions])
+
+    def test_opt_in_replay_matches_incremental_and_preserves_registered_sweeps(self):
+        previous_day = DAY - timedelta(days=1)
+        previous = Session(previous_day, OPEN - timedelta(days=1), SESSION.closes - timedelta(days=1))
+        prior = tuple(Bar(at, 98, 100, 95, 98) for at in previous.starts())
+        shape = {3: (105, 99, 104), 4: (107, 103, 106), 5: (104, 100, 103), 6: (108, 101, 105)}
+        current = tuple(Bar(at, c, h, l, c) for i, at in enumerate(SESSION.starts())
+                        for h, l, c in [shape.get(i, (99, 97, 98) if i < 3 else (108, 104, 106))])
+        data = replace(fixture(), sessions=(previous, SESSION), spot={previous_day: prior, DAY: current})
+        legacy = session_screen(data, DAY)
+        extended = session_screen(data, DAY, include_patterns=True)
+        self.assertGreater(extended['patterns']['counts']['LP-BREAKOUT'], 0)
+        self.assertEqual({k: v for k, v in extended.items() if k != 'patterns'}, legacy)
+        live = IntradayScreen(data, DAY, include_patterns=True)
+        for row in current:
+            screen = live.update(row.end, [b.as_ta() for b in current if b.end <= row.end])
+        self.assertEqual(screen['patterns'], extended['patterns'])
+        self.assertEqual(IntradayScreen(data, DAY, include_patterns=True).update(
+            SESSION.closes, [b.as_ta() for b in current]), screen)
+        self.assertNotIn('patterns', legacy)
+        from quant_research.review import report
+        text = report(data, DAY, include_patterns=True)
+        self.assertIn('LP-BREAKOUT', text)
+        self.assertIn('Liquidity patterns | experimental', text)

@@ -1,10 +1,12 @@
 # Liquidity-led Quant theory: breakout, pullback continuation and reversal
 
-Recorded 6 November 2026 on `dev/quant-only`. Documentation only. These are
-proposed research hypotheses, not implemented signals or validated strategies.
-The parameter names below describe decisions a future study must register; their
-values have not been selected. Numerical examples are invented illustrations.
-This document is not a completed pre-registration and authorizes no backtest.
+Recorded as theory on 6 November 2026 on `dev/quant-only`. An opt-in experimental
+[version-1 implementation](LIQUIDITY_PATTERN_IMPLEMENTATION.md) was added on
+7 November on `dev/liquidity-pattern-strategy`, with explicit engineering defaults.
+These hypotheses are not validated strategies. Parameter choices below describe
+decisions a future study must register independently of those defaults. Numerical
+examples are invented illustrations. This is not a completed pre-registration
+and authorizes no backtest.
 
 ## The question at a known level
 
@@ -395,8 +397,9 @@ registered comparison. Do not use its accumulating data to select, tune or
 informally score these new models. A separate study needs untouched evidence
 after the new definitions and plan are frozen.
 
-No LS thresholds, alert conditions, chart annotations, installed skills, paper
-rules or confirmation-quality advancement criteria change with this document.
+The opt-in implementation adds separate experimental observations and annotations.
+It does not alter LS thresholds, default alerts, installed skills, paper rules or
+confirmation-quality advancement criteria.
 
 Related material: [sweep specification](LIQUIDITY_SWEEP_SPECIFICATION.md),
 [support/resistance specification](SUPPORT_RESISTANCE_SPECIFICATION.md),

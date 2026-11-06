@@ -12,6 +12,7 @@ from .levels import ZoneRules
 from .models import Bar, STEP
 from .replay import SpotReplay, build_replay
 from .strategy import VARIANTS, SweepRules, filter_signal
+from .liquidity_patterns import PatternRules
 
 
 SCREEN_SWEEP_RULES = SweepRules(confirmation_bars=6)
@@ -53,13 +54,14 @@ def with_session_bars(data, session, rows):
     return replace(data, spot=spot)
 
 
-def session_screen(data, day):
+def session_screen(data, day, *, include_patterns=False):
     coverage = data.report(day, day, "quotes")
     blocks = set(coverage["blockers"]) - OPTION_EVIDENCE_BLOCKERS
     if blocks:
         raise ValueError("Cached spot evidence is incomplete for the review — " + ", ".join(sorted(blocks)))
     sweep = SCREEN_SWEEP_RULES
-    frame, = build_replay(data, day, sweep, ZoneRules(), start=day, history_days=(day,))
+    frame, = build_replay(data, day, sweep, ZoneRules(), start=day, history_days=(day,),
+                          pattern_rules=PatternRules() if include_patterns else None)
     return summarize_frame(frame, sweep, frame.candidates, frame.session.closes)
 
 
@@ -127,9 +129,12 @@ def summarize_frame(frame, sweep, candidates, through):
             closed.append({**watch, "closed_at": deadline.isoformat(), "reason": "confirmation_expired"})
         else:
             pending.append({**watch, "deadline": deadline.isoformat(), "valid_from": first_close.isoformat()})
-    return {"candidates": len(candidates), "counts": counts, "pending": pending, "confirmations": confirmations,
+    result = {"candidates": len(candidates), "counts": counts, "pending": pending, "confirmations": confirmations,
             "closed_watches": closed,
             "rejections": dict(Counter(row.reason for row in frame.rejected))}
+    if frame.patterns is not None:
+        result["patterns"] = frame.patterns
+    return result
 
 
 def local_dataset():
@@ -140,7 +145,7 @@ def local_dataset():
 class IntradayScreen:
     """Warm historical context once and append validated closed bars as they arrive."""
 
-    def __init__(self, data, day):
+    def __init__(self, data, day, *, include_patterns=False):
         session = next((s for s in data.sessions if s.day == day), None)
         if session is None:
             raise ValueError(f"No verified NSE session for {day}.")
@@ -155,6 +160,7 @@ class IntradayScreen:
         replay = SpotReplay(data, self.sweep, ZoneRules())
         for past in prior:
             replay.advance(data, past)
+        replay.pattern_rules = PatternRules() if include_patterns else None
         self.current = replay.begin(session)
         self.closed = False
 
@@ -192,12 +198,16 @@ def screen_caption(screen):
     counts = " · ".join(f"{variant} {count}" for variant, count in screen["counts"].items())
     through = screen.get("through")
     as_of = f" through {through:%H:%M}" if through and not screen["complete"] else ""
-    return (f"Quant Research (spot only){as_of} · {screen['candidates']} candidates · "
+    text = (f"Quant Research (spot only){as_of} · {screen['candidates']} candidates · "
             f"{len(screen['confirmations'])} confirmations\n{counts}")
+    if "patterns" in screen:
+        text += "\nLiquidity patterns (experimental) · " + " · ".join(
+            f"{family} {count}" for family, count in screen["patterns"]["counts"].items())
+    return text
 
 
-def report(data, day):
-    screen = session_screen(data, day)
+def report(data, day, *, include_patterns=False):
+    screen = session_screen(data, day, include_patterns=True) if include_patterns else session_screen(data, day)
     rejected = screen["rejections"]
     lines = [f"NIFTY Quant Research review | {day} IST"]
     lines.extend(("", "Quant Research | completed spot replay",
@@ -206,6 +216,14 @@ def report(data, day):
     if rejected:
         lines.extend(("", "Confirmation rejections"))
         lines.extend(f"- {reason.replace('_', ' ')}  {count}" for reason, count in sorted(rejected.items()))
+    if "patterns" in screen:
+        patterns = screen["patterns"]
+        lines.extend(("", f"Liquidity patterns | experimental | {patterns['version']}",
+                      f"{patterns['episodes']} liquidity episodes"))
+        lines.extend(f"- {family}  {count} confirmations" for family, count in patterns["counts"].items())
+        for signal in patterns["confirmations"]:
+            lines.append(f"- {signal['confirmed_at'][11:16]} {signal['family']} {signal['side']} "
+                         f"close {signal['price']:.2f}; pool {signal['pool']:.2f}; stop ref {signal['stop']:.2f}")
     lines.extend(("", "Research evidence is spot-only. Counts contain no simulated option fills or P&L."))
     return "\n".join(lines)
 
@@ -215,6 +233,7 @@ def main(argv=None):
     parser.add_argument("--day", type=date.fromisoformat, help="IST session date. Defaults to the latest closed session.")
     parser.add_argument("--spot", action="append", type=Path, help="Dhan spot archive or cache. Repeat to combine sources.")
     parser.add_argument("--fetch-spot", action="store_true", help="Fetch a missing completed session from Dhan into memory.")
+    parser.add_argument("--liquidity-patterns", action="store_true", help="Include experimental liquidity breakout/pullback/reversal observations.")
     parser.add_argument("--sessions", type=Path, default=ROOT / "research/nse-sessions-2024-2026.json")
     args = parser.parse_args(argv)
     try:
@@ -224,7 +243,7 @@ def main(argv=None):
         if not data.complete(session) and args.fetch_spot:
             rows = N.index_bars(N.Dhan(), session.day, session.day, 5)
             data = with_session_bars(data, session, rows)
-        print(report(data, session.day))
+        print(report(data, session.day, include_patterns=True) if args.liquidity_patterns else report(data, session.day))
     except (N.NiftyError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"Research review unavailable — {error}", file=sys.stderr)
         return 2

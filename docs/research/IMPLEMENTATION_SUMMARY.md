@@ -26,7 +26,22 @@ history and defines timing, hypothetical examples, destination clearance and
 requirements for a later pre-registered study. This is documentation only; there
 are no additional implemented signals or experimental alerts.
 
-## Original combined integration
+## Experimental liquidity patterns, implemented 7 November 2026
+
+On `dev/liquidity-pattern-strategy`, `--liquidity-patterns` enables four separate
+closed-bar observation families: accepted breakout, pullback continuation,
+fresh-sweep pullback continuation and failed-breakout reversal. The new engine
+observes the existing pool map without changing its consumed-pool lifecycle.
+The flag reaches the live Quant screen and the completed-session review. Pending
+retest watches and confirmations have experimental chart/Telegram labels; counts
+are included in the research recap. Default LS behavior and the registered
+confirmation-quality comparison remain unchanged.
+
+See [the implementation specification](LIQUIDITY_PATTERN_IMPLEMENTATION.md) for
+exact defaults, timing, stop anchors, expiry and output rules. Verification uses
+offline synthetic data. No historical P&L or strategy promotion is included.
+
+## Original combined integration (historical)
 
 The research branch adds point-in-time levels and zones, liquidity-pool lifecycles, five standalone sweep variants, an offline quote and candle simulator, a research portfolio policy, walk-forward statistics, typed specialist review and a content-addressed experiment store. This integration uses the sweep-day job's existing end-of-day summary, TradingView snapshot and Telegram delivery. It adds research context after the paper settlement pass.
 
