@@ -13,6 +13,7 @@ from .models import Bar, STEP
 from .replay import SpotReplay, build_replay
 from .strategy import VARIANTS, SweepRules, filter_signal
 from .liquidity_patterns import PatternRules
+from .paper_plan import PlanRules, caption as plan_caption, daily_range, plan as paper_plan
 
 
 SCREEN_SWEEP_RULES = SweepRules(confirmation_bars=6)
@@ -54,7 +55,15 @@ def with_session_bars(data, session, rows):
     return replace(data, spot=spot)
 
 
-def session_screen(data, day, *, include_patterns=False):
+def prior_range(data, day):
+    """Mean high-low of the 14 complete regular sessions before `day`, for the paper plan's stop floor.
+    Special short sessions (Muhurat, mock or shortened days) are left out: their range is not a day's range."""
+    prior = [s for s in data.sessions if s.day < day and s.opens.time() == time(9, 15)
+             and s.closes.time() == time(15, 30) and data.complete(s)]
+    return daily_range([data.session_bars(s) for s in prior[-14:]])
+
+
+def session_screen(data, day, *, include_patterns=False, plan_rules=None):
     coverage = data.report(day, day, "quotes")
     blocks = set(coverage["blockers"]) - OPTION_EVIDENCE_BLOCKERS
     if blocks:
@@ -62,7 +71,9 @@ def session_screen(data, day, *, include_patterns=False):
     sweep = SCREEN_SWEEP_RULES
     frame, = build_replay(data, day, sweep, ZoneRules(), start=day, history_days=(day,),
                           pattern_rules=PatternRules() if include_patterns else None)
-    return summarize_frame(frame, sweep, frame.candidates, frame.session.closes)
+    screen = summarize_frame(frame, sweep, frame.candidates, frame.session.closes)
+    screen["paper"] = paper_plan(screen, data.session_bars(frame.session), prior_range(data, day), plan_rules or PlanRules())
+    return screen
 
 
 def candidate_levels(candidate):
@@ -145,7 +156,7 @@ def local_dataset():
 class IntradayScreen:
     """Warm historical context once and append validated closed bars as they arrive."""
 
-    def __init__(self, data, day, *, include_patterns=False):
+    def __init__(self, data, day, *, include_patterns=False, plan_rules=None):
         session = next((s for s in data.sessions if s.day == day), None)
         if session is None:
             raise ValueError(f"No verified NSE session for {day}.")
@@ -163,6 +174,8 @@ class IntradayScreen:
         replay.pattern_rules = PatternRules() if include_patterns else None
         self.current = replay.begin(session)
         self.closed = False
+        self.plan_rules = plan_rules or PlanRules()
+        self.day_range = prior_range(data, day)
 
     def update(self, now, rows):
         session = self.current.session
@@ -184,14 +197,15 @@ class IntradayScreen:
         screen = summarize_frame(frame, self.sweep, self.current.sweeps.candidates, through)
         screen["through"] = through
         screen["complete"] = self.closed
+        screen["paper"] = paper_plan(screen, bars, self.day_range, self.plan_rules)
         return screen
 
 
-def completed_screen(day, now, bars):
+def completed_screen(day, now, bars, *, plan_rules=None):
     """Use the sweep job's already-fetched closed spot bars plus archived context."""
     data = local_dataset()
     session = completed_session(data, now, day)
-    return session_screen(with_session_bars(data, session, bars), day)
+    return session_screen(with_session_bars(data, session, bars), day, plan_rules=plan_rules)
 
 
 def screen_caption(screen):
@@ -203,11 +217,30 @@ def screen_caption(screen):
     if "patterns" in screen:
         text += "\nLiquidity patterns (experimental) · " + " · ".join(
             f"{family} {count}" for family, count in screen["patterns"]["counts"].items())
+    if "paper" in screen:
+        text += "\n" + plan_caption(screen["paper"])
     return text
 
 
-def report(data, day, *, include_patterns=False):
-    screen = session_screen(data, day, include_patterns=True) if include_patterns else session_screen(data, day)
+def plan_lines(paper):
+    r = paper["rules"]
+    lines = ["", f"Paper plan | 1:{r['target_r']:g} | spot only, no option orders",
+             f"Stop at least max({r['floor_pts']:g} pts, {r['floor_range']:g} x daily range {paper['daily_range']}) = "
+             f"{paper['floor']} pts; skip above {r['max_stop']:g} pts; {r['max_trades']} trades a day; "
+             f"stop once more than {r['day_loss_r']:g}R down; flat by {r['flat_by']}",
+             plan_caption(paper)]
+    for t in paper["trades"]:
+        res = (f"{t['status']} {t['exit']:.2f} ({t['R']:+.2f}R)" if t["status"] in ("target", "stop", "time")
+               else t["status"].replace("_", " "))
+        lines.append(f"- {t['number']}. {t['confirmed_at'][11:16]} {t['side']} {'/'.join(t['families'])} "
+                     f"entry {t['entry']:.2f} stop {t['stop']:.2f} ({t['risk']:.1f} pts) target {t['target']:.2f} -> {res}")
+    for k in paper["skipped"]:
+        lines.append(f"- skipped {k['confirmed_at'][11:16]} {k['side']} {'/'.join(k['families'])}: {k['reason'].replace('_', ' ')}")
+    return lines
+
+
+def report(data, day, *, include_patterns=False, plan_rules=None):
+    screen = session_screen(data, day, include_patterns=include_patterns, plan_rules=plan_rules)
     rejected = screen["rejections"]
     lines = [f"NIFTY Quant Research review | {day} IST"]
     lines.extend(("", "Quant Research | completed spot replay",
@@ -224,6 +257,8 @@ def report(data, day, *, include_patterns=False):
         for signal in patterns["confirmations"]:
             lines.append(f"- {signal['confirmed_at'][11:16]} {signal['family']} {signal['side']} "
                          f"close {signal['price']:.2f}; pool {signal['pool']:.2f}; stop ref {signal['stop']:.2f}")
+    if "paper" in screen:
+        lines.extend(plan_lines(screen["paper"]))
     lines.extend(("", "Research evidence is spot-only. Counts contain no simulated option fills or P&L."))
     return "\n".join(lines)
 
@@ -243,7 +278,7 @@ def main(argv=None):
         if not data.complete(session) and args.fetch_spot:
             rows = N.index_bars(N.Dhan(), session.day, session.day, 5)
             data = with_session_bars(data, session, rows)
-        print(report(data, session.day, include_patterns=True) if args.liquidity_patterns else report(data, session.day))
+        print(report(data, session.day, include_patterns=args.liquidity_patterns, plan_rules=PlanRules.from_config(N.config())))
     except (N.NiftyError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"Research review unavailable — {error}", file=sys.stderr)
         return 2

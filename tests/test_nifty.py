@@ -1614,6 +1614,49 @@ class Liquidity(unittest.TestCase):
             self.assertIsNone(send.call_args.kwargs["photo"])
             snapshot.assert_called_once()
 
+    def test_paper_plan_alerts_and_chart_lines(self):
+        sd = load("trader-liquidity", "sweepday")
+        chart = sd.TV
+        from quant_research.models import Bar, Session
+        from quant_research.paper_plan import plan
+        session = Session(D, at("09:15"), at("15:30"))
+        starts = session.starts()
+        base = 22000.0
+
+        def bars(upto, gap=False):
+            out = []
+            for s in starts[:starts.index(at(upto))]:
+                o, h, l, c = base, base + 2, base - 2, base
+                if s == at("10:00"):
+                    o, h, l, c = (base - 40, base - 39, base - 41, base - 40) if gap else (base, base + 5, base - 1, base + 4)
+                if s == at("10:05") and not gap:
+                    o, h, l, c = base + 4, base + 32, base + 3, base + 30
+                out.append(Bar(s, o, h, l, c))
+            return out
+
+        conf = [{"confirmed_at": at("10:00").isoformat(), "side": "CE", "stop": base - 5, "price": base,
+                 "trade_number": 1, "pool": base - 6},
+                {"confirmed_at": at("10:00").isoformat(), "side": "PE", "stop": base + 25, "price": base,
+                 "trade_number": 2, "pool": base + 20}]
+
+        def titles(upto, gap=False):
+            paper = plan({"confirmations": conf}, bars(upto, gap), 300.0)
+            return [m[0] for m in sd.paper_messages({"through": at(upto), "paper": paper})], paper
+
+        self.assertEqual(titles("10:00")[0], ["Paper 1 · BUY CE NOW · 1:1.5", "Paper · SKIP PE signal"])
+        self.assertEqual(titles("10:05")[0], ["Paper 1 · ENTERED CE at 22,000.00"])
+        done, paper = titles("10:10")
+        self.assertEqual(done, ["Paper 1 · TARGET HIT +1.50R (CE)"])
+        self.assertEqual(titles("10:05", gap=True)[0], ["Paper · CANCEL CE at the open"])
+        self.assertEqual(list(sd.paper_messages({"through": at("10:00"), "confirmations": []})), [])
+        report = {"session": D.isoformat(), "close": base, "day_hl": (base - 50, base + 50),
+                  "research": {"caption": "Quant", "confirmations": [], "paper": paper}}
+        with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
+            lines = chart.research_shapes(report)[-3:]
+        self.assertEqual([s["point"]["price"] for s in lines], [base, base - 21, base + 31.5])
+        self.assertEqual([s["overrides"]["linecolor"] for s in lines], [chart.BLUE, chart.RED, chart.GREEN])
+        self.assertEqual(lines[0]["point2"]["time"], chart.stamp_ts(at("10:10").isoformat()))
+
     def test_research_eod_failure_does_not_raise(self):
         sd = load("trader-liquidity", "sweepday")
         source = mock.Mock()
@@ -1621,7 +1664,8 @@ class Liquidity(unittest.TestCase):
         data = {"now": at("15:30"), "today": []}
         with mock.patch.object(sd, "research_review", return_value=source), mock.patch.object(sd, "log") as log:
             self.assertIsNone(sd.research_eod(data, D))
-        source.completed_screen.assert_called_once_with(D, data["now"], data["today"])
+        source.completed_screen.assert_called_once_with(D, data["now"], data["today"],
+                                                        plan_rules=source.PlanRules.from_config.return_value)
         log.assert_called_once_with("Quant Research recap unavailable: incomplete bars")
 
     def test_sweepday_pieces(self):
@@ -1740,9 +1784,9 @@ class Liquidity(unittest.TestCase):
                 mock.patch.object(review.Path, "read_text", side_effect=AssertionError("paper recap read")), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(sd.main(["research-review", "--day", D.isoformat()]), 0)
-            session_screen.assert_called_once_with(data, D)
+            session_screen.assert_called_once_with(data, D, include_patterns=False, plan_rules=mock.ANY)
             self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--liquidity-patterns"]), 0)
-            self.assertEqual(session_screen.call_args, mock.call(data, D, include_patterns=True))
+            self.assertEqual(session_screen.call_args, mock.call(data, D, include_patterns=True, plan_rules=mock.ANY))
         self.assertIn("NIFTY Quant Research review", output.getvalue())
         self.assertIn("LS-001  1 passed", output.getvalue())
         self.assertIn("confirmation expired  2", output.getvalue())
@@ -1790,7 +1834,8 @@ class Liquidity(unittest.TestCase):
             tracker = sd.LiveResearch(include_patterns=True)
             result = tracker.update({"day": D, "now": at("10:00"), "today": []})
         self.assertEqual(result["caption"], "Quant and experimental liquidity")
-        review.IntradayScreen.assert_called_once_with(review.local_dataset.return_value, D, include_patterns=True)
+        review.IntradayScreen.assert_called_once_with(review.local_dataset.return_value, D, include_patterns=True,
+                                                      plan_rules=review.PlanRules.from_config.return_value)
         with mock.patch.object(sd, "run", return_value=0) as run:
             self.assertEqual(sd.main(["run", "--liquidity-patterns"]), 0)
         self.assertTrue(run.call_args.args[0].liquidity_patterns)

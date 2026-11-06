@@ -126,7 +126,23 @@ def research_shapes(o):
                                 plan["trigger"], plan["invalidation"], text, plan["side"] == "PE"))
     for signal in patterns.get("confirmations", ())[-2:]:
         shapes.extend(research_confirmed_lines(dict(signal, family="Experimental " + signal["family"])))
+    for trade in (review.get("paper") or {}).get("trades", ())[-2:]:
+        shapes.extend(paper_lines(trade, review["paper"]["rules"]["target_r"]))
     return shapes
+
+
+def paper_lines(t, target_r):
+    """Entry, stop and target of a 1:1.5 paper trade, from entry to exit (or 30 minutes while open)."""
+    start = stamp_ts(t["entry_at"])
+    end = stamp_ts(t["exit_at"]) if t.get("exit_at") else start + 1800
+    label = "Paper %s · %s" % (t["number"], t["side"])
+    return [{"shape": "trend_line", "point": {"time": start, "price": price}, "point2": {"time": end, "price": price},
+             "text": text, "overrides": {"linecolor": color, "textcolor": "#e2e8f0", "linewidth": width,
+                                         "linestyle": style, "showLabel": True, "fontsize": 11}}
+            for price, text, color, width, style in (
+                (t["entry"], "%s entry %s" % (label, N.num(t["entry"])), BLUE, 2, 0),
+                (t["stop"], "%s stop %s" % (label, N.num(t["stop"])), RED, 1, 2),
+                (t["target"], "%s target %gR %s" % (label, target_r, N.num(t["target"])), GREEN, 1, 2))]
 
 
 def spec(o, trades=()):

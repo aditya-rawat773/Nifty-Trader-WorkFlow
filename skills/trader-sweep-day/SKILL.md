@@ -36,6 +36,41 @@ LIQ="${CLAUDE_SKILL_DIR}/../trader-liquidity"
   revised spot data suppresses the research update.
 - The loop does not run legacy sweep stages, entry/exit/budget/order chains,
   pyramids or paper settlement. Quant observations do not authorize a paper fill.
+
+## Paper plan 1:1.5 (branch `dev/quant-1.5r`)
+
+The paper plan (`quant_research/paper_plan.py`) turns confirmations into a spot-only
+plan under the paper rules from `~/dayT/trader/config.json`. It places no option order.
+
+- **Entry:** at the next 5-minute open after the confirmation.
+- **Stop:** the structure stop, widened to at least max(`sweep_stop_floor_pts` 15,
+  `sweep_stop_floor` 0.07 × the mean high–low of the prior 14 sessions).
+- **Stop cap:** no trade if the stop is more than `sweep_max_stop` (40) pts away.
+- **Target:** `quant_target_r` (default 1.5) × risk. Stop first if a candle touches
+  both; time exit at `flat_by` (15:15).
+- **Limits:** one position at a time, at most `max_trades_per_day` (3), and no new
+  trade once the day is more than (`daily_loss_limit` ÷ `max_loss_per_trade` − 1)R
+  down (1R by default).
+- **Same-close signals:** LS-SWEEP, then LP-BREAKOUT, LP-PULLBACK,
+  LP-SWEPT-PULLBACK, LP-REVERSAL.
+- **Which families it trades:** a plain `run` trades LS-SWEEP only. The tested
+  headline (all families) needs `--liquidity-patterns`.
+- **Telegram messages:** `Paper n · BUY CE/PE NOW` (levels from the confirmation
+  close), `ENTERED at` the actual open, `TARGET HIT` / `STOP HIT` / `TIME EXIT`
+  with R, `SKIP` with the reason, and `CANCEL` when the open moves the stop past
+  the cap or opens beyond it.
+- **Chart:** the last two paper trades get entry, stop and target lines.
+- **Recaps:** the caption, recap and `research-review` include the plan.
+
+**Tested results (spot, 6 Nov 2023 – 4 Nov 2026, `~/dayT/quant-v2-3yr`):**
+
+| Version | Trades | Win | Before costs | At ₹84 a lot |
+|---|---:|---:|---:|---:|
+| All families | 1,763 | 39.3% | +0.03R | −0.08R |
+| LS-only | 683 | 37.2% | +0.07R | −0.04R |
+
+A 1:1.5 plan needs about 40% wins before costs and 44% after. **This is not a
+validated edge.** Don't install it while the live_nov trial runs (until 2 Dec).
 - State: `~/dayT/trader/quant-research.json`; daily recap:
   `~/dayT/trader/quant-research/YYYY-MM-DD.md`. Counts are spot observations,
   with no option fills or rupee P&L. An early finish is labeled incomplete.

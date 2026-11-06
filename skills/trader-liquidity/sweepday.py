@@ -136,7 +136,7 @@ def research_review():
 def research_eod(d, day):
     try:
         research = research_review()
-        screen = research.completed_screen(day, d["now"], d["today"])
+        screen = research.completed_screen(day, d["now"], d["today"], plan_rules=research.PlanRules.from_config(N.config()))
         return {**screen, "caption": research.screen_caption(screen)}
     except Exception as e:  # Report missing research evidence without fabricating a recap.
         log("Quant Research recap unavailable: %s" % e)
@@ -146,11 +146,12 @@ def research_eod(d, day):
 class LiveResearch:
     """Maintain the enabled Quant Research screen from completed spot bars."""
 
-    def __init__(self, *, include_patterns=False):
+    def __init__(self, *, include_patterns=False, plan_rules=None):
         self.tracker = None
         self.screen = None
         self.error = None
         self.include_patterns = include_patterns
+        self.plan_rules = plan_rules
 
     def update(self, data):
         if self.screen and self.screen["complete"]:
@@ -159,7 +160,9 @@ class LiveResearch:
             review = research_review()
             if self.tracker is None:
                 day = data["day"]
-                self.tracker = review.IntradayScreen(review.local_dataset(), day, include_patterns=self.include_patterns)
+                rules = self.plan_rules or review.PlanRules.from_config(N.config())
+                self.tracker = review.IntradayScreen(review.local_dataset(), day, include_patterns=self.include_patterns,
+                                                     plan_rules=rules)
             screen = self.tracker.update(data["now"], data["today"])
             self.screen = {**screen, "caption": review.screen_caption(screen)}
             self.error = None
@@ -229,6 +232,53 @@ def research_messages(screen):
         title = f"Trade {watch['trade_number']} · QUANT {status} ({side})"
         yield title, f"{session} · {through:%H:%M} IST · {detail}.", "closed", side
     yield from pattern_messages(screen)
+    yield from paper_messages(screen)
+
+
+PAPER_SKIPS = {
+    "stop_over_cap": "the stop would be more than {max_stop:g} pts away",
+    "max_trades": "{max_trades} paper trades already today",
+    "daily_loss_limit": "the day is more than {day_loss_r:g}R down",
+    "position_open": "a paper trade is still open",
+    "entry_beyond_stop": "price opened beyond the stop",
+    "after_flat_time": "it is after {flat_by}",
+}
+
+
+def paper_messages(screen):
+    """The 1:1.5 paper plan: buy now, entered, target/stop/time exit, skipped or cancelled. Spot only, no orders."""
+    paper = screen.get("paper")
+    if not paper:
+        return
+    through = screen["through"]
+    stamp = through.isoformat()
+    r = paper["rules"]
+    head = f"NIFTY 50 · {through:%d %b %Y} · {through:%H:%M} IST · 5-minute spot"
+    for t in paper["trades"]:
+        n, side = t["number"], t["side"]
+        if t["confirmed_at"] == stamp:
+            yield (f"Paper {n} · BUY {side} NOW · 1:{r['target_r']:g}", "\n".join((
+                head, "",
+                "Enter at market (the next 5-minute open)",
+                f"Stop · {N.num(t['stop'])} NIFTY ({t['risk']:.1f} pts)",
+                f"Target · {N.num(t['target'])} NIFTY ({r['target_r']:g}R)",
+                f"Signal · {' / '.join(t['families'])} · pool {' / '.join(N.num(p) for p in t['pools'])}",
+                f"Today · trade {n} of {r['max_trades']} · day {paper['day_r']:+.2f}R",
+                "Levels use the confirmation close until the next candle opens. Spot plan; no option order.")),
+                "confirmed", side)
+        if t["entry_final"] and N.now_ist(t["entry_at"]) + STEP == through:
+            yield (f"Paper {n} · ENTERED {side} at {N.num(t['entry'])}",
+                   f"{head}\nStop · {N.num(t['stop'])} ({t['risk']:.1f} pts)\nTarget · {N.num(t['target'])}", "closed", side)
+        if t["exit_at"] == stamp:
+            what = {"target": "TARGET HIT", "stop": "STOP HIT", "time": "TIME EXIT"}[t["status"]]
+            yield (f"Paper {n} · {what} {t['R']:+.2f}R ({side})",
+                   f"{head}\nExit · {N.num(t['exit'])}\nDay · {paper['day_r']:+.2f}R", "closed", side)
+    for k in paper["skipped"]:
+        why = PAPER_SKIPS[k["reason"]].format(**r)
+        if k["confirmed_at"] == stamp and not k["entry_final"]:
+            yield (f"Paper · SKIP {k['side']} signal", f"{head}\n{' / '.join(k['families'])}: {why}.", "closed", k["side"])
+        elif k.get("planned_at_confirmation") and N.now_ist(k["confirmed_at"]) + STEP == through:
+            yield (f"Paper · CANCEL {k['side']} at the open", f"{head}\n{' / '.join(k['families'])}: {why}.", "closed", k["side"])
 
 
 def pattern_messages(screen):

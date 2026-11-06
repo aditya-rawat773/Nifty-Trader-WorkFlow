@@ -596,11 +596,14 @@ class LiquidityPatternStrategies(unittest.TestCase):
         legacy = session_screen(data, DAY)
         extended = session_screen(data, DAY, include_patterns=True)
         self.assertGreater(extended['patterns']['counts']['LP-BREAKOUT'], 0)
-        self.assertEqual({k: v for k, v in extended.items() if k != 'patterns'}, legacy)
+        # The paper plan trades whatever families are enabled, so it may differ; everything registered stays identical.
+        self.assertEqual({k: v for k, v in extended.items() if k not in ('patterns', 'paper')},
+                         {k: v for k, v in legacy.items() if k != 'paper'})
         live = IntradayScreen(data, DAY, include_patterns=True)
         for row in current:
             screen = live.update(row.end, [b.as_ta() for b in current if b.end <= row.end])
         self.assertEqual(screen['patterns'], extended['patterns'])
+        self.assertEqual(screen['paper'], extended['paper'])
         self.assertEqual(IntradayScreen(data, DAY, include_patterns=True).update(
             SESSION.closes, [b.as_ta() for b in current]), screen)
         self.assertNotIn('patterns', legacy)
