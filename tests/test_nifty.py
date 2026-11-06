@@ -2023,6 +2023,40 @@ class Stages(unittest.TestCase):
         self.assertTrue(any(l.startswith("STAGE BUY CE ABOVE") for l in logged), logged[:20])
 
 
+class LiquiditySessionRetest(unittest.TestCase):
+    def test_next_open_dedup_stop_first_and_combined_overlap(self):
+        from quant_research.models import Bar, Session
+        from research.liquidity_session_retest import audit
+        session = Session(D, at("09:15"), at("15:30"))
+        rows = [Bar(t, 110, 111, 109, 110) for t in session.starts()]
+        rows[3] = Bar(at("09:30"), 110, 120, 109, 115)
+        rows[4] = Bar(at("09:35"), 112, 132, 111, 131)
+        rows[5] = Bar(at("09:40"), 120, 141, 109, 120)
+        first = {"confirmed_at": at("09:30").isoformat(), "side": "CE", "stop": 100, "pool": 101,
+                 "trade_number": 1}
+        screen = {"confirmations": [first], "patterns": {"confirmations": [
+            dict(first, family="LP-BREAKOUT", pattern_id="pool-a"),
+            dict(first, family="LP-BREAKOUT", pattern_id="pool-b", pool=102),
+            {"confirmed_at": at("09:35").isoformat(), "side": "PE", "stop": 125, "pool": 120,
+             "family": "LP-REVERSAL", "pattern_id": "pool-c"},
+            {"confirmed_at": at("09:40").isoformat(), "side": "CE", "stop": 110, "pool": 115,
+             "family": "LP-PULLBACK", "pattern_id": "pool-d"}]}}
+        result = audit(session, rows, screen)
+        a, b, c = result["groups"]
+        self.assertEqual(len(a["signal_ids"]), 3)
+        self.assertEqual((a["entry"], a["target"], a["reason"], a["spot_R"]), (110, 130, "target", 2))
+        self.assertEqual(a["exit_bar_end"], at("09:40").isoformat())
+        self.assertFalse(b["combined_taken"])
+        self.assertEqual((c["entry"], c["target"], c["reason"], c["spot_R"]), (120, 140, "stop", -1))
+        self.assertTrue(c["combined_taken"])
+        self.assertEqual(result["illustrative_combined"]["sum_spot_R"], 1)
+        self.assertAlmostEqual(result["illustrative_combined"]["sum_stress_R"], 0.9908)
+        rows[3] = Bar(at("09:30"), 99, 111, 98, 110)
+        self.assertEqual(audit(session, rows, screen)["groups"][0]["blocked"], "entry_at_or_beyond_stop")
+        with self.assertRaisesRegex(ValueError, "complete"):
+            audit(session, rows[:-1], screen)
+
+
 class Telegram(unittest.TestCase):
     """Alerts to the user's own Telegram bot: never in tests, never raises, the token never in an error."""
     C = {"bot_token": "123:SECRET", "chat_id": 42}
