@@ -6,6 +6,12 @@ spot observations. No historical market-performance results were generated.
 Defaults are engineering choices made before results, not optimized thresholds
 or a complete pre-registration for a profitability study.
 
+On 7 November the user requested a full retrospective retest of the already
+inspected 6 November session. Its [fixed assumptions](../../research/LIQUIDITY-SESSION-RETEST-PLAN.md)
+were committed before the new-model outcome calculations. The [session report](../../research/liquidity-session-2026-11-06.md)
+includes independent observations and a separately defined illustrative combined
+stream. It is descriptive spot evidence and does not validate or promote a model.
+
 ## Enable the experimental layer
 
 From the source checkout, the existing Quant day accepts:
