@@ -18,11 +18,13 @@ The confirmation-quality study and all signal definitions remain unchanged.
 
 ## Additional theory, recorded 6 November 2026
 
-[Breakout, pullback and reversal theory](BREAKOUT_PULLBACK_REVERSAL_THEORY.md)
-documents three proposed research families alongside the existing same-candle
-sweep. It defines observable sequences, timing, hypothetical examples and
-requirements for a later pre-registered study. This is documentation only;
-there are no additional implemented signals or experimental alerts.
+[Liquidity-led breakout, pullback and reversal theory](BREAKOUT_PULLBACK_REVERSAL_THEORY.md)
+documents three proposed research families around the existing BSL/SSL pool map.
+It distinguishes rejection, acceptance, held retests, optional fresh opposite-side
+sweeps during pullbacks, and failed-break reversals. It preserves consumed-pool
+history and defines timing, hypothetical examples, destination clearance and
+requirements for a later pre-registered study. This is documentation only; there
+are no additional implemented signals or experimental alerts.
 
 ## Original combined integration
 

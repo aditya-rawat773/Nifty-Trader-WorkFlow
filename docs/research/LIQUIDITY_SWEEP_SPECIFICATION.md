@@ -13,3 +13,13 @@ Confirmation requires a strict close past the sweep's opposite extreme within tw
 | LS-005 | Pre-sweep opposing-zone clearance measured from confirmation close is at least 2× the spot stop distance |
 
 A zone sourced only from the swept level cannot supply independent confluence. LS-005 uses spot distance as a clearance screen. Its exit is still set in option-premium terms. The optional role-flip run requires a matching zone reversal between the sweep and confirmation. The separate opt-in zone-pool rule requires an active zone with two independent reactions and publishes its far boundary.
+
+## Proposed extensions around the same liquidity map
+
+The [liquidity-led breakout, pullback and reversal theory](BREAKOUT_PULLBACK_REVERSAL_THEORY.md)
+describes additional research paths from a known BSL or SSL pool: accepted breaks,
+held retests, a fresh opposite-side sweep during a retest, and later failed-break
+reversals. A consumed pool remains consumed; later observations refer to its
+episode record rather than publishing it again as fresh liquidity. These are
+documentation-only hypotheses. The LS engine, filters and signal rules above
+are unchanged.
