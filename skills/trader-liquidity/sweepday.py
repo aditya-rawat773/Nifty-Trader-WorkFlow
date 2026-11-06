@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""The sweep day, run in the background by launchd at 09:00 IST on weekdays. Standard library only.
+"""Quant Research day: closed-candle spot watches, charts, alerts and session recap.
 
-    python3 sweepday.py run               # the day: preflight, pre-open map, watch to 15:30, end of day
-    python3 sweepday.py preflight         # check Dhan, TradingView and notifications once
-    python3 sweepday.py install-schedule  # a LaunchAgent: weekdays 09:00 (holidays exit at once)
-    python3 sweepday.py uninstall-schedule
-    python3 sweepday.py schedule-status
+    python3 sweepday.py run
     python3 sweepday.py research-review --day YYYY-MM-DD
+    python3 sweepday.py preflight
+    python3 sweepday.py schedule-status
 
-What it does on its own: draws the liquidity map on the TradingView "Claude " layout, redraws it
-after every closed 5-minute bar (sweeps, held breaks, paper positions), notifies each trade stage
-(stages.py: PLANNING LONG / SHORT ENTRY, PLAN CANCELLED, BUY CE ABOVE / BUY PE BELOW, ADD NOW, MOVE SL TO
-BREAKEVEN, BOOK PROFIT, CLOSE TRADE), settles open PAPER positions at their stop, target or flat-by (it never opens one), and
-writes an end-of-day summary with a picture of the session. Taking a trade stays in Claude,
-after your yes (/trader-sweep-day). Never a real order.
+This branch enables Quant Research only. The scheduled loop never runs legacy sweep
+signals, trade stages, paper settlement or an order chain. Historical paper replay
+helpers remain in source for regression coverage, outside the enabled CLI.
 """
 
 import argparse
@@ -143,13 +138,13 @@ def research_eod(d, day):
         research = research_review()
         screen = research.completed_screen(day, d["now"], d["today"])
         return {**screen, "caption": research.screen_caption(screen)}
-    except Exception as e:  # The existing summary still runs if research evidence or tooling is unavailable.
+    except Exception as e:  # Report missing research evidence without fabricating a recap.
         log("Quant Research recap unavailable: %s" % e)
         return None
 
 
 class LiveResearch:
-    """Best-effort research updates alongside the scheduled paper loop."""
+    """Maintain the enabled Quant Research screen from completed spot bars."""
 
     def __init__(self):
         self.tracker = None
@@ -168,7 +163,7 @@ class LiveResearch:
             self.screen = {**screen, "caption": review.screen_caption(screen)}
             self.error = None
             return self.screen
-        except Exception as e:  # Research failures must leave the paper loop available.
+        except Exception as e:  # Bad or revised data must not generate research signals.
             if str(e) != self.error:
                 self.error = str(e)
                 log("Quant Research update unavailable: %s" % e)
@@ -448,6 +443,64 @@ def run(a):
         return _day(a)
 
 
+def quant_read(data, screen):
+    """Chart and saved-state envelope, with no legacy signals or paper ledger."""
+    bars = data["today"]
+    prior = data["prior"]
+    close = bars[-1]["c"] if bars else prior[max(prior)][-1]["c"]
+    return {"workflow": "quant-only", "session": data["day"].isoformat(), "as_of": N.stamp(data["now"]),
+            "last_bar": N.stamp(bars[-1]["t"]) if bars else None, "close": close,
+            "day_hl": (min(b["l"] for b in bars), max(b["h"] for b in bars)) if bars else (close, close),
+            "research": screen}
+
+
+def draw_quant(o):
+    try:
+        drawn = TV.sync(o)
+        if not drawn.get("drawn"):
+            log("Quant Research not drawn: %s" % drawn.get("why"))
+        return drawn
+    except N.NiftyError as e:
+        log("Quant Research drawing unavailable: %s" % e)
+        return None
+
+
+def quant_pass(data, tracker, cfg, tv_ok):
+    screen = tracker.update(data)
+    if screen is None:
+        raise N.NiftyError(tracker.error or "Quant Research screen unavailable")
+    o = quant_read(data, screen)
+    N.write_json("quant-research.json", o)
+    drawn = draw_quant(o) if tv_ok else None
+    notify_research(cfg, screen, N.now_ist(), chart_drawn=bool(drawn and drawn.get("drawn")))
+    return o
+
+
+def quant_end_of_day(cfg, o, day, *, picture=True):
+    """Research-only recap; never opens, reads or settles a paper ledger."""
+    screen = o["research"]
+    caption = screen["caption"]
+    status = "Complete session" if screen["complete"] else "Incomplete session; counts are provisional"
+    lines = ["# Quant Research %s" % day.isoformat(), "", status, "", caption, "",
+             "Spot observations only. No option fills or P&L."]
+    pic = None
+    if picture and tv_state()[0]:
+        try:
+            out = N.path("charts/quant-research-%s.png" % day.strftime("%Y%m%d"))
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            pic = TV.snapshot(day, out)
+            lines += ["", "picture: %s" % pic]
+        except (N.NiftyError, OSError) as e:
+            log("Quant Research snapshot unavailable: %s" % e)
+    path = N.path("quant-research/%s.md" % day.isoformat())
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    N.notify("NIFTY Quant Research done", status + "\n\n" + caption, cfg, photo=pic)
+    log("Quant Research recap: %s" % path)
+    return path
+
+
 def _day(a):
     cfg = N.config()
     now = N.now_ist()
@@ -457,11 +510,9 @@ def _day(a):
         return 0
     until = min(N.parse_hhmm(a.until), N.CLOSE)
     once = Once(cfg)
-    seen, last_bar, preopen_drawn, last_o, last_trend = set(), None, False, None, None
-    stg = ST.Stages()
+    last_bar, preopen_drawn, last_o = None, False, None
     live_research = LiveResearch()
-    catch_up = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP   # started late: a restart, or the Mac woke
-    log("sweep day started; watching until %s IST" % until.strftime("%H:%M"))
+    log("Quant Research only; watching until %s IST" % until.strftime("%H:%M"))
     while True:
         now = N.now_ist()
         if now.time() >= until:
@@ -469,90 +520,41 @@ def _day(a):
         try:
             tok_ok, tok = token_state()
             if not tok_ok:
-                once.bad("token", "NIFTY sweep day: Dhan token", tok)
+                once.bad("token", "Quant Research: Dhan token", tok)
                 time.sleep(max(a.every, 300))
                 continue
             once.good("token", "Dhan token is back: " + tok)
             if "before the close" in tok:
-                once.bad("token-soon", "NIFTY sweep day: Dhan token", tok)
+                once.bad("token-soon", "Quant Research: Dhan token", tok)
             tv_ok, tvw = tv_state()
             if tv_ok:
                 once.good("tv", tvw)
             else:
-                once.bad("tv", "NIFTY sweep day: TradingView", tvw)
+                once.bad("tv", "Quant Research: TradingView", tvw)
             opened = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP
             if not opened:
                 if not preopen_drawn:
-                    d = L.load(now, True)
-                    o, _ = L.read(d, cfg)
-                    N.write_json("liquidity.json", o)
-                    log("pre-open map: BSL %s | SSL %s" % (
-                        ", ".join(L.zone_text(z)[0] for z in o["bsl"][:3]), ", ".join(L.zone_text(z)[0] for z in o["ssl"][:3])))
-                    if o["bias"]["on"]:
-                        last_trend = o["bias"]["text"]
-                        log("trend: %s" % last_trend)
-                    if tv_ok:
-                        r = L.draw_quietly(o, cfg)
-                        log("drew the pre-open map: %s" % r)
+                    data = L.load(now, True)
+                    last_o = quant_pass(data, live_research, cfg, tv_ok)
                     preopen_drawn = True
-                time.sleep(a.every)
-                continue
-            d = L.load(now, True)
-            if d["today"] and d["today"][-1]["t"] != last_bar:
-                last_bar = d["today"][-1]["t"]
-                o, _ = L.read(d, cfg)
-                last_o = o
-                N.write_json("liquidity.json", o)
-                if o["bias"]["on"] and o["bias"]["text"] != last_trend:
-                    last_trend = o["bias"]["text"]
-                    log("trend: %s" % last_trend)
-                if catch_up:                                     # log what came before, ring only a setup / add still live
-                    n, add_now = o["now"], o.get("add_now")
-                    old = [L.without_add(e, add_now) for e in o["events"]
-                           if not (n and e["kind"] == "sweep" and e["bar"] == n["bar"] and e["side"] == n["side"])]
-                    for title, msg, _ in L.new_events(dict(o, events=old), seen):
-                        log("    (earlier today) %s: %s" % (title, msg))
-                    stg.seed(o)                                  # what already happened is not alerted again
-                    catch_up = False
-                alerts = stg.step(o, ST.taken_bars(N.load_ledger(cfg)))
-                cancelled = any(t == "PLAN CANCELLED" for t, _ in alerts)
-                for title, msg, ring in L.new_events(o, seen):
-                    log("    %s: %s" % (title, msg))
-                    if ring and "break held" in title and not cancelled:  # a strong pool's held break, not already
-                        N.notify(title, msg, cfg)                         # told as a cancelled plan
-                notify_stage_alerts(cfg, o, alerts, tv_ok)
-                settle_paper(cfg)
-                screen = live_research.update(d)
-                if screen:
-                    o = dict(o, research=screen)
-                drawn = L.draw_quietly(o, cfg) if tv_ok else None
-                if drawn and not drawn.get("skipped"):
-                    log("drew: %s" % drawn)
-                if screen:
-                    notify_research(cfg, screen, N.now_ist(), chart_drawn=bool(drawn and drawn.get("drawn")))
-                log("the %s bar closed %s" % (N.clock(last_bar), N.num(o["close"])))
+            else:
+                data = L.load(now, True)
+                if data["today"] and data["today"][-1]["t"] != last_bar:
+                    last_o = quant_pass(data, live_research, cfg, tv_ok)
+                    last_bar = data["today"][-1]["t"]
+                    log("Quant Research: the %s bar closed %s" % (N.clock(last_bar), N.num(last_o["close"])))
             once.good("error")
-        except Exception as e:                                   # a bad pass must not end the day
-            once.bad("error", "NIFTY sweep day: a pass failed", "%s: %s" % (type(e).__name__, e))
+        except Exception as e:
+            once.bad("error", "Quant Research: a pass failed", "%s: %s" % (type(e).__name__, e))
         time.sleep(a.every)
     try:
-        d = L.load(N.now_ist(), True)
-        o, _ = L.read(d, cfg)
-        N.write_json("liquidity.json", o)
-        settle_paper(cfg)
-        screen = live_research.update(d)
-        if not screen or not screen["complete"]:
-            screen = research_eod(d, now.date())
-        if screen:
-            o = dict(o, research=screen)
-        drawn = L.draw_quietly(o, cfg) if tv_state()[0] else None
-        if screen and screen.get("complete"):
-            notify_research(cfg, screen, N.now_ist(), chart_drawn=bool(drawn and drawn.get("drawn")))
-        end_of_day(cfg, o, now.date())
+        data = L.load(N.now_ist(), True)
+        last_o = quant_pass(data, live_research, cfg, tv_state()[0])
+        quant_end_of_day(cfg, last_o, now.date())
     except Exception as e:
-        once.bad("eod", "NIFTY sweep day: end of day failed", "%s: %s" % (type(e).__name__, e))
+        once.bad("eod", "Quant Research: end of day failed", "%s: %s" % (type(e).__name__, e))
         if last_o:
-            log("last read was at %s" % last_o["as_of"])
+            log("last research read was at %s" % last_o["as_of"])
     return 0
 
 
@@ -560,10 +562,11 @@ def preflight(a):
     cfg = N.config()
     tok_ok, tok = token_state()
     tv_ok, tvw = tv_state()
+    print("workflow:    Quant Research only")
     print("Dhan:        %s" % tok)
     print("TradingView: %s" % tvw)
     print("schedule:    %s" % schedule_text())
-    N.notify("NIFTY sweep day: preflight", "Dhan %s; TradingView %s" % ("ok" if tok_ok else "NOT OK", "ok" if tv_ok else "NOT OK"),
+    N.notify("NIFTY Quant Research: preflight", "Dhan %s; TradingView %s" % ("ok" if tok_ok else "NOT OK", "ok" if tv_ok else "NOT OK"),
              cfg)
     return 0 if tok_ok and tv_ok else 1
 
@@ -619,13 +622,8 @@ def main(argv=None):
         except ImportError as e:
             print("Quant Research is unavailable in this copy: %s" % e, file=sys.stderr)
             return 2
-    ap = argparse.ArgumentParser(description="The NIFTY sweep day in the background (paper only)")
-    ap.add_argument("cmd", choices=("run", "preflight", "install-schedule", "uninstall-schedule", "schedule-status", "replay", "research-review"))
-    ap.add_argument("--start", help="replay: first session, 'YYYY-MM-DD HH:MM' (default 09:00)")
-    ap.add_argument("--end", help="replay: last session, YYYY-MM-DD")
-    ap.add_argument("--yes", default="replay test", help="replay: the user's words, recorded on each paper fill")
-    ap.add_argument("--no-draw", action="store_true", help="replay: do not draw on TradingView (no picture either)")
-    ap.add_argument("--fresh", action="store_true", help="replay: start a new replay ledger (the old one is kept aside)")
+    ap = argparse.ArgumentParser(description="NIFTY Quant Research only: spot watches, charts, alerts and recap")
+    ap.add_argument("cmd", choices=("run", "preflight", "install-schedule", "uninstall-schedule", "schedule-status", "research-review"))
     ap.add_argument("--every", type=int, default=60, help="run: seconds between checks")
     ap.add_argument("--until", default="15:30", help="run: stop watching at this IST time")
     a = ap.parse_args(argv)
@@ -633,7 +631,7 @@ def main(argv=None):
         print(schedule_text())
         return 0
     return {"run": run, "preflight": preflight, "install-schedule": install_schedule,
-            "uninstall-schedule": uninstall_schedule, "replay": replay}[a.cmd](a)
+            "uninstall-schedule": uninstall_schedule}[a.cmd](a)
 
 
 if __name__ == "__main__":

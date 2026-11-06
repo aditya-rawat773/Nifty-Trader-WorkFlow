@@ -1,4 +1,18 @@
-# NIFTY options trader skills (paper only)
+# NIFTY Quant Research
+
+Effective 6 November 2026, branch `dev/quant-only` enables **Quant Research only**.
+`sweepday.py run` produces Quant watches, confirmations, chart drawings, Telegram
+messages and a research-only recap. It does not run the legacy sweep alerts,
+pyramids, paper settlement or order chain. `research-review` also shows only Quant.
+The installer exposes only `/trader-sweep-day`; other installed directories contain
+supporting modules without registering legacy skills. Installation still requires
+the user’s approval from the main checkout on a `live/` branch.
+
+State is saved to `~/dayT/trader/quant-research.json`; session recaps go to
+`~/dayT/trader/quant-research/YYYY-MM-DD.md`. The legacy paper `replay` CLI is disabled.
+The historical reports and strategy source below are retained for comparison.
+
+## Historical paper workflow
 
 These skills are adapted from [Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill) for one job: **buying NIFTY 50 index options (CE / PE)** and **paper trading** them. Market data comes from the **Dhan v2 Data APIs**, not Yahoo.
 
@@ -38,37 +52,35 @@ The rule code is shared with `research/backtest.py`. As of 23 Oct 2026 the backt
 
 All files go to `~/dayT/trader/` (override with `$NIFTY_TRADER_HOME`). Replays (`--now "2026-10-22 11:00"`) use a separate `ledger-replay.json`.
 
-## Setup
+## Installation
 
-```bash
-bash install.sh
-```
+After review and the user’s approval, merge to a `live/` branch in
+`~/dayT/nifty-trader` and install there. Never run the installer from this clone.
+The installer registers only the Quant workflow and backs up old installed workflows.
 
 Credentials are read from `$DHAN_CLIENT_ID` / `$DHAN_ACCESS_TOKEN`, or from `~/.dhan/credentials.json` (chmod 600). Dhan web tokens last 24 hours.
 
 To check when your token expires:
 
 ```bash
-python3 ~/.claude/skills/trader-scanner/niftyopt.py token
+python3 ~/.claude/skills/trader-liquidity/niftyopt.py token
 ```
 
 To extend a token that is still active:
 
 ```bash
-python3 ~/.claude/skills/trader-scanner/niftyopt.py token --renew
+python3 ~/.claude/skills/trader-liquidity/niftyopt.py token --renew
 ```
 
 To paste a new token (hidden input):
 
 ```bash
-python3 ~/.claude/skills/trader-scanner/niftyopt.py token --set
+python3 ~/.claude/skills/trader-liquidity/niftyopt.py token --set
 ```
 
-To see or change your rules:
-
-```bash
-python3 ~/.claude/skills/trader-budget/size.py rules max_loss_per_trade=3000 strike=ITM1
-```
+Quant signal definitions and study thresholds remain those in the registered research plans.
+Historical paper-rule settings remain in `config.json`; the Quant-only runner does not
+use them to construct paper orders.
 
 ## The analysis skill's odds
 
@@ -96,6 +108,6 @@ The tests run offline. They replay a recorded Dhan session (Oct 22 2026) through
 
 ## Intraday Quant Research
 
-On each completed five-minute candle the sweep-day job updates the Quant Research annotations on the Claude TradingView layout. A reclaimed sweep posts a planning message with the price needed on a closed candle, the invalidation level and the deadline. If a later candle confirms, Telegram posts a second message with the passed variants and structure-stop reference. Both stages attach the chart when available. The end-of-day recap includes the totals for LS-001 through LS-005. Paper orders still go through the user-approved ticket chain.
+On each completed five-minute candle the sweep-day job updates the Quant Research annotations on the Claude TradingView layout. A reclaimed sweep posts a planning message with the price needed on a closed candle, the invalidation level and the deadline. If a later candle confirms, Telegram posts a second message with the passed variants and structure-stop reference. Both stages attach the chart when available. The end-of-day recap includes the totals for LS-001 through LS-005. The enabled job produces research observations only.
 
 For an on-demand review, run `python3 skills/trader-liquidity/sweepday.py research-review --day YYYY-MM-DD` from source. The installed sweep-day script supports the same subcommand. See the [research implementation notes](docs/research/IMPLEMENTATION_SUMMARY.md).

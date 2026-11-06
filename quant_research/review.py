@@ -1,9 +1,8 @@
-"""Read-only research appendix for a completed sweep day."""
+"""Read-only Quant Research review for a completed session."""
 import argparse
 from collections import Counter
 from dataclasses import replace
 from datetime import date, datetime, time
-from itertools import takewhile
 from pathlib import Path
 import sys
 
@@ -17,19 +16,6 @@ from .strategy import VARIANTS, SweepRules, filter_signal
 
 SCREEN_SWEEP_RULES = SweepRules(confirmation_bars=6)
 CONFIRM_FROM, CONFIRM_THROUGH = time(9, 30), time(15, 0)
-
-
-def paper_trades(summary):
-    """Read just the paper-trades section of the existing operational recap."""
-    try:
-        text = summary.read_text()
-    except FileNotFoundError:
-        return ()
-    _, heading, body = text.partition("\n## Paper trades today\n")
-    if not heading:
-        return ()
-    section = takewhile(lambda line: not line.startswith("## "), body.strip().splitlines())
-    return tuple(line for line in section if line.startswith("- "))
 
 
 def completed_session(data, now, day=None):
@@ -210,11 +196,10 @@ def screen_caption(screen):
             f"{len(screen['confirmations'])} confirmations\n{counts}")
 
 
-def report(data, day, trades):
+def report(data, day):
     screen = session_screen(data, day)
     rejected = screen["rejections"]
-    lines = [f"NIFTY sweep-day review | {day} IST", "", "Paper trades from the existing sweep-day recap"]
-    lines.extend(trades or ("Paper recap or trade section unavailable.",))
+    lines = [f"NIFTY Quant Research review | {day} IST"]
     lines.extend(("", "Quant Research | completed spot replay",
                   f"{screen['candidates']} sweep candidates · {len(screen['confirmations'])} confirmations"))
     lines.extend(f"- {variant}  {count} passed" for variant, count in screen["counts"].items())
@@ -239,8 +224,7 @@ def main(argv=None):
         if not data.complete(session) and args.fetch_spot:
             rows = N.index_bars(N.Dhan(), session.day, session.day, 5)
             data = with_session_bars(data, session, rows)
-        summary = Path(N.path(f"sweepday/{session.day}.md"))
-        print(report(data, session.day, paper_trades(summary)))
+        print(report(data, session.day))
     except (N.NiftyError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"Research review unavailable — {error}", file=sys.stderr)
         return 2

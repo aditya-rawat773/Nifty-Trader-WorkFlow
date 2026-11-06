@@ -118,6 +118,8 @@ def research_shapes(o):
 def spec(o, trades=()):
     """The shapes for a read `o` (liquidity.read) and today's paper trades/positions (sweep setups).
     Pure: same input, same shapes."""
+    if o.get("workflow") == "quant-only":
+        return research_shapes(o)
     day = o["session"]
     start = ts(o["prev"]["day"], "09:15")                     # pools start at the prior session's open
     end = ts(day, "15:25")

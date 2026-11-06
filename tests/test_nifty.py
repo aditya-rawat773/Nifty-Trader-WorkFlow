@@ -1651,22 +1651,25 @@ class Liquidity(unittest.TestCase):
         sd = load("trader-liquidity", "sweepday")
         started = datetime.datetime(2026, 11, 4, 10, 0)
         closed = started.replace(hour=15, minute=30)
-        bar = {"t": started - sd.STEP}
-        read = {"events": [], "bias": {"on": False}, "now": None, "close": 23000}
+        bar = {"t": started - sd.STEP, "c": 23000, "l": 22990, "h": 23010}
+        data = {"day": started.date(), "now": started, "today": [bar], "prior": {}}
         intraday = {"complete": False, "through": started}
         final = {"complete": True, "through": closed}
         with mock.patch.object(sd.N, "now_ist", side_effect=[started, started, started, closed, closed, closed]), \
                 mock.patch.object(sd, "log"), \
                 mock.patch.object(sd, "token_state", return_value=(True, "ok")), \
                 mock.patch.object(sd, "tv_state", return_value=(True, "ok")), \
-                mock.patch.object(sd, "settle_paper"), mock.patch.object(sd, "end_of_day") as recap, \
+                mock.patch.object(sd, "settle_paper") as settle, \
+                mock.patch.object(sd, "quant_end_of_day") as recap, \
                 mock.patch.object(sd.LiveResearch, "update", side_effect=[intraday, final]), \
                 mock.patch.object(sd, "notify_research") as research_alert, \
                 mock.patch.object(sd.N, "write_json"), \
-                mock.patch.object(sd.N, "load_ledger", return_value={"positions": [], "trades": []}), \
-                mock.patch.object(sd.L, "load", return_value={"today": [bar]}), \
-                mock.patch.object(sd.L, "read", return_value=(read, {})), \
-                mock.patch.object(sd.L, "draw_quietly") as draw, mock.patch.object(sd.time, "sleep") as sleep:
+                mock.patch.object(sd.N, "load_ledger", side_effect=AssertionError("paper ledger called")) as ledger, \
+                mock.patch.object(sd.L, "load", return_value=data), \
+                mock.patch.object(sd.L, "read", side_effect=AssertionError("legacy rule engine called")) as legacy, \
+                mock.patch.object(sd.ST, "Stages") as stages, \
+                mock.patch.object(sd, "notify_stage_alerts") as stage_alerts, \
+                mock.patch.object(sd, "draw_quant") as draw, mock.patch.object(sd.time, "sleep") as sleep:
             self.assertEqual(sd._day(mock.Mock(until="15:30", every=60)), 0)
             sleep.assert_called_once_with(60)
             self.assertIs(draw.call_args_list[0].args[0]["research"], intraday)
@@ -1674,7 +1677,73 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(research_alert.call_count, 2)
             self.assertIs(research_alert.call_args_list[0].args[1], intraday)
             self.assertIs(research_alert.call_args_list[1].args[1], final)
-            self.assertNotIn("research", read)
+            self.assertEqual(draw.call_args_list[0].args[0]["workflow"], "quant-only")
+            self.assertNotIn("research", data)
+            for disabled in (ledger, legacy, settle, stages, stage_alerts):
+                disabled.assert_not_called()
+
+    def test_quant_only_chart_and_recap_never_read_paper_state(self):
+        sd = load("trader-liquidity", "sweepday")
+        screen = {"caption": "Quant Research (spot only) · 0 confirmations", "complete": False,
+                  "confirmations": [], "pending": [], "through": at("10:00")}
+        data = {"day": D, "now": at("10:00"), "today": [], "prior": {D: [{"c": 22700}]}}
+        observation = sd.quant_read(data, screen)
+        with mock.patch.object(sd.TV, "LAYOUT", sd.TV.CLAUDE_LAYOUT):
+            self.assertEqual(sd.TV.spec(observation, [{"legacy": "paper position"}]),
+                             sd.TV.research_shapes(observation))
+        with mock.patch.object(sd.TV, "sync", return_value={"drawn": True}) as sync:
+            self.assertEqual(sd.draw_quant(observation), {"drawn": True})
+            sync.assert_called_once_with(observation)
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(N, "HOME", home), \
+                mock.patch.object(N, "load_ledger", side_effect=AssertionError("paper ledger called")), \
+                mock.patch.object(N, "notify") as notify, mock.patch.object(sd, "log"):
+            path = sd.quant_end_of_day(CFG, observation, D, picture=False)
+            self.assertEqual(path, os.path.join(home, "quant-research", f"{D}.md"))
+            with open(path) as file:
+                summary = file.read()
+            self.assertIn("Incomplete session; counts are provisional", summary)
+            self.assertIn(screen["caption"], summary)
+            self.assertNotIn("Paper trades", summary)
+            self.assertFalse(os.path.exists(os.path.join(home, "ledger.json")))
+            notify.assert_called_once_with("NIFTY Quant Research done",
+                                          "Incomplete session; counts are provisional\n\n" + screen["caption"],
+                                          CFG, photo=None)
+
+    def test_quant_failure_has_no_legacy_fallback_and_paper_replay_cli_is_disabled(self):
+        sd = load("trader-liquidity", "sweepday")
+        tracker = mock.Mock(error="Revised bars")
+        tracker.update.return_value = None
+        with mock.patch.object(N, "write_json") as write, mock.patch.object(sd, "draw_quant") as draw, \
+                mock.patch.object(sd, "notify_research") as alert:
+            with self.assertRaisesRegex(N.NiftyError, "Revised bars"):
+                sd.quant_pass({}, tracker, CFG, True)
+            for disabled in (write, draw, alert):
+                disabled.assert_not_called()
+        with mock.patch.object(sd, "replay") as replay, mock.patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as error:
+                sd.main(["replay"])
+            self.assertEqual(error.exception.code, 2)
+            replay.assert_not_called()
+
+    def test_quant_review_cli_reports_only_research(self):
+        sd = load("trader-liquidity", "sweepday")
+        review = sd.research_review()
+        data = mock.Mock()
+        session = mock.Mock(day=D)
+        screen = {"candidates": 3, "confirmations": [{}], "counts": {"LS-001": 1, "LS-002": 0},
+                  "rejections": {"confirmation_expired": 2}}
+        with mock.patch.object(review, "read_dataset", return_value=data), \
+                mock.patch.object(review, "local_spot_paths", return_value=[]), \
+                mock.patch.object(review, "completed_session", return_value=session), \
+                mock.patch.object(review, "session_screen", return_value=screen), \
+                mock.patch.object(review.N, "load_ledger", side_effect=AssertionError("paper ledger called")), \
+                mock.patch.object(review.Path, "read_text", side_effect=AssertionError("paper recap read")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(sd.main(["research-review", "--day", D.isoformat()]), 0)
+        self.assertIn("NIFTY Quant Research review", output.getvalue())
+        self.assertIn("LS-001  1 passed", output.getvalue())
+        self.assertIn("confirmation expired  2", output.getvalue())
+        self.assertNotIn("Paper", output.getvalue())
 
     def test_confirmation_alert_attaches_fresh_chart_and_falls_back_to_text(self):
         sd = load("trader-liquidity", "sweepday")

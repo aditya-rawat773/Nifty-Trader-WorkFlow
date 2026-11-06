@@ -1,5 +1,23 @@
 # Implementation summary
 
+## Quant-only branch, effective 6 November 2026
+
+`dev/quant-only` enables only the Quant Research runtime and skill. The existing
+`sweepday.py run` entry point consumes Dhan spot bars without calling the legacy
+liquidity rule engine, trade stages, paper ledger or settlement. Chart sync emits
+only Quant annotations and removes only IDs already owned by the drawing tool.
+The job saves `quant-research.json` and `quant-research/YYYY-MM-DD.md` in the trader
+home. An incomplete session is labeled provisional. `research-review` no longer
+reads or displays a paper recap. The legacy paper `replay` CLI is disabled; source
+helpers and older reports remain for regression and historical comparison.
+
+The installer registers only `trader-sweep-day`. Analysis, liquidity and risk
+modules remain as dependencies without their former `SKILL.md` registrations.
+No live installation or schedule change is part of preparing this branch.
+The confirmation-quality study and all signal definitions remain unchanged.
+
+## Original combined integration
+
 The research branch adds point-in-time levels and zones, liquidity-pool lifecycles, five standalone sweep variants, an offline quote and candle simulator, a research portfolio policy, walk-forward statistics, typed specialist review and a content-addressed experiment store. This integration uses the sweep-day job's existing end-of-day summary, TradingView snapshot and Telegram delivery. It adds research context after the paper settlement pass.
 
 Use `python3 -m unittest discover -s tests -v` to run the offline regression suite. The synthetic end-to-end test exercises the CLI, contract selection, one-lot execution, net target, repeatable artifacts and replay timestamp gating. The default 24-month CLI records the historical evidence blockers and exits 2.
@@ -10,4 +28,4 @@ The historical P&L and statistical validation phases remain blocked until identi
 
 ## Review a completed sweep day
 
-From the source checkout, run `python3 skills/trader-liquidity/sweepday.py research-review --day 2026-11-03`. Omit the date to review the latest scheduled session that has closed in IST. The command puts the existing paper recap and the five research spot filter counts in one report. It reads the operational Dhan spot cache and the research archive. If the session's bars are missing, add `--fetch-spot` to read that completed session from Dhan into memory. This is useful after market close because the operational history cache refreshes through the previous day. Pass `--sessions` with an updated verified calendar after the bundled calendar ends.
+From the source checkout, run `python3 skills/trader-liquidity/sweepday.py research-review --day 2026-11-03`. Omit the date to review the latest scheduled session that has closed in IST. On the Quant-only branch, the command reports the five research spot filter counts and rejections without reading paper state. It reads the operational Dhan spot cache and the research archive. If the session's bars are missing, add `--fetch-spot` to read that completed session from Dhan into memory. This is useful after market close because the operational history cache refreshes through the previous day. Pass `--sessions` with an updated verified calendar after the bundled calendar ends.
