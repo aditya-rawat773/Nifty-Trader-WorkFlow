@@ -1510,12 +1510,14 @@ class Liquidity(unittest.TestCase):
                   "day_hl": (22600, 22800), "research": research}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(report)
-        self.assertEqual(len(shapes), 2)                           # summary + one arrow; no trigger/stop lines
+        self.assertEqual(len(shapes), 2)                           # summary + the swept box; no trigger/stop lines
         self.assertEqual(shapes[0]["text"], "Quant · LS 1")
-        arrow = shapes[1]
-        self.assertEqual((arrow["shape"], arrow["text"], arrow["overrides"]["arrowColor"]), ("arrow_up", "LS", chart.GREEN))
-        self.assertEqual(arrow["point"]["time"], chart.stamp_ts(at("10:20").isoformat()))   # on the confirming candle
-        self.assertEqual(arrow["point"]["price"], 22723.1)                # below it (no candle range: the close - 3)
+        box = shapes[1]
+        self.assertEqual((box["shape"], box["text"], box["overrides"]["color"]),
+                         ("rectangle", "SSL swept 10:15 (pool 22,720.00) -> long", chart.GREEN))
+        self.assertEqual((box["point"]["time"], box["point2"]["time"]),     # 30 min before the sweep candle -> the
+                         (chart.stamp_ts(at("10:15").isoformat()) - 1800, chart.stamp_ts(at("10:25").isoformat())))
+        self.assertEqual((box["point"]["price"], box["point2"]["price"]), (22721.5, 22718.5))   # confirmation
         with mock.patch.object(chart, "LAYOUT", "/chart/another-layout/"):
             self.assertEqual(chart.research_shapes(report), [])
 
@@ -1652,11 +1654,13 @@ class Liquidity(unittest.TestCase):
                   "research": {"caption": "Quant", "confirmations": [], "paper": paper}}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(report)
-        target, stop = [s for s in shapes if s["shape"] == "rectangle"]
-        self.assertEqual((target["point"]["price"], target["point2"]["price"], target["text"]), (base + 31.5, base, "P1"))
-        self.assertEqual((stop["point"]["price"], stop["point2"]["price"]), (base, base - 21))
-        self.assertEqual((target["overrides"]["color"], stop["overrides"]["color"]), (chart.GREEN, chart.RED))
-        self.assertEqual(target["point2"]["time"], chart.stamp_ts(at("10:10").isoformat()))
+        [box] = [s for s in shapes if s["shape"] == "long_position"]
+        self.assertEqual((box["point"]["price"], box["overrides"]["profitLevel"], box["overrides"]["stopLevel"]),
+                         (base, 630, 420))                              # target +31.5, stop -21, in 0.05 ticks
+        self.assertEqual((box["point"]["time"], box["point2"]["time"]),
+                         (chart.stamp_ts(at("10:00").isoformat()), chart.stamp_ts(at("10:10").isoformat())))
+        [label] = [s for s in shapes if s["shape"] == "text" and s["text"].startswith("LONG P1")]
+        self.assertEqual((label["text"], label["overrides"]["borderColor"]), ("LONG P1 (CE) · LS · target +1.50R", chart.GREEN))
         self.assertIn("paper P1 +1.50R = +1.50R", shapes[0]["text"])
 
     def test_research_eod_failure_does_not_raise(self):

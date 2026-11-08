@@ -532,6 +532,7 @@ def quant_read(data, screen):
             "last_bar": N.stamp(bars[-1]["t"]) if bars else None, "close": close,
             "day_hl": (min(b["l"] for b in bars), max(b["h"] for b in bars)) if bars else (close, close),
             "candles": {N.stamp(b["t"]).replace(" ", "T"): [b["l"], b["h"]] for b in bars},   # arrow placement
+            "lot": N.config().get("lot_size") or (N.read_json("cache/lot.json", {}) or {}).get("lot") or N.DEFAULT_LOT,
             "research": screen}
 
 
