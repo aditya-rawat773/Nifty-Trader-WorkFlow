@@ -95,7 +95,15 @@ def watch_groups(candidates, rejected, first_close, cutoff, confirmation_span):
     return groups
 
 
-def summarize_frame(frame, sweep, candidates, through):
+def pool_rows(pools):
+    """The pools the strategy watches today (latest state of each), for the chart: time, then price order."""
+    rows = [{"type": p.pool_type, "side": p.side, "price": p.price, "created_at": p.created_at.isoformat(),
+             "known_at": p.known_at.isoformat(), "status": p.status,
+             "consumed_at": p.consumed_at.isoformat() if p.consumed_at else None} for p in pools]
+    return sorted(rows, key=lambda r: (r["known_at"], r["price"], r["type"]))
+
+
+def summarize_frame(frame, sweep, candidates, through, pools=None):
     counts = {variant: 0 for variant in VARIANTS}
     rejected = {decision.signal_id: decision for decision in frame.rejected}
     session = frame.session
@@ -145,6 +153,13 @@ def summarize_frame(frame, sweep, candidates, through):
             "rejections": dict(Counter(row.reason for row in frame.rejected))}
     if frame.patterns is not None:
         result["patterns"] = frame.patterns
+    if pools is None and frame.pools:          # a replay with history: the last state of each pool
+        last = {}
+        for _, pool in frame.pools:
+            last[pool.pool_id] = pool
+        pools = last.values()
+    if pools is not None:
+        result["pools"] = pool_rows(pools)
     return result
 
 
@@ -194,7 +209,8 @@ class IntradayScreen:
         self.closed = len(bars) == len(starts)
         frame = self.current.finish() if self.closed else self.current.frame()
         through = bars[-1].end if bars else session.opens
-        screen = summarize_frame(frame, self.sweep, self.current.sweeps.candidates, through)
+        screen = summarize_frame(frame, self.sweep, self.current.sweeps.candidates, through,
+                                 self.current.sweeps.pools.values())
         screen["through"] = through
         screen["complete"] = self.closed
         screen["paper"] = paper_plan(screen, bars, self.day_range, self.plan_rules)

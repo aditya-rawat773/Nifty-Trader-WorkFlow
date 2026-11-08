@@ -84,6 +84,38 @@ def research_confirmed_lines(setup):
                 (setup["stop"], "Quant stop ref. %s" % N.num(setup["stop"]), "#a78bfa", 1, 2))]
 
 
+POOL_NAMES = {"PDH": "PDH", "PDL": "PDL", "swing": "swing"}
+
+
+def pool_lines(o, pools, recent_used=6):
+    """The liquidity the strategy watches: resting pools run to 15:25; a used pool stops at the candle that took it
+    (grey). PDH/PDL always show; of today's used swings only the latest few, to keep the chart readable."""
+    day_open, day_end = ts(o["session"], "09:15"), ts(o["session"], "15:25")
+    used = [p for p in pools if p["status"] == "consumed"]
+    resting = [p for p in pools if p["status"] != "consumed"]
+    shown = resting + [p for p in used if p["type"] != "swing"] + [p for p in used if p["type"] == "swing"][-recent_used:]
+    shapes = []
+    for p in sorted(shown, key=lambda p: (p["known_at"], p["price"])):
+        high = p["side"] == "resistance"
+        name = POOL_NAMES.get(p["type"], p["type"]) + ("" if p["type"] in ("PDH", "PDL") else (" high" if high else " low"))
+        start = max(stamp_ts(p["created_at"]), day_open)
+        major = p["type"] in ("PDH", "PDL")
+        if p["status"] == "consumed":
+            took = N.now_ist(p["consumed_at"]) - datetime.timedelta(minutes=5)
+            end, color, width, style = stamp_ts(p["consumed_at"]), GREY, 1, 2
+            text = "%s %s · taken %s" % (name, N.num(p["price"]), took.strftime("%H:%M"))
+        else:
+            end, color, width, style = day_end, (RED if high else GREEN), 2 if major else 1, 0 if major else 1
+            text = "%s %s %s" % ("BSL" if high else "SSL", name, N.num(p["price"]))
+        if end <= start:
+            end = start + 300
+        shapes.append({"shape": "trend_line", "point": {"time": start, "price": p["price"]},
+                       "point2": {"time": end, "price": p["price"]}, "text": text,
+                       "overrides": {"linecolor": color, "textcolor": color, "linewidth": width, "linestyle": style,
+                                     "showLabel": True, "fontsize": 10}})
+    return shapes
+
+
 def research_shapes(o):
     """Show pending trigger and invalidation levels, plus recent confirmed research setups."""
     review = o.get("research")
@@ -94,6 +126,7 @@ def research_shapes(o):
     summary_price = hi + max(4, (hi - lo) * 0.12)
     shapes = [{"shape": "text", "point": {"time": ts(o["session"], "09:15"), "price": round(summary_price, 2)},
                "text": review["caption"].split("\n", 1)[0], "overrides": options}]
+    shapes.extend(pool_lines(o, review.get("pools") or ()))
     for setup in review.get("pending", ()):
         short = setup["side"] == "PE"
         trigger, invalidation = setup["trigger"], setup["invalidation"]
