@@ -25,6 +25,10 @@ const req = JSON.parse(readFileSync(0, 'utf8'));
 const say = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const API = 'window.TradingViewApi._activeChartWidgetWV.value()';
 
+async function shapeIds() {
+  return (await C.evaluate(`${API}.getAllShapes().map(function(s){return s.id;})`)) || [];
+}
+
 async function where() {
   return C.evaluate(`(function(){var c=${API}; return {path: location.pathname, symbol: c.symbol(), res: c.resolution()};})()`);
 }
@@ -69,11 +73,19 @@ try {
         for (const s of req.shapes || []) {
           const b = await ok();
           if (b) { say({ stop: 'chart changed', where: b }); done = false; break; }
+          const before = new Set(await shapeIds());
           const r = await D.drawShape(s);
-          if (r && r.entity_id) {
-            state.ids.push(r.entity_id);
+          let id = r && r.entity_id;
+          // drawShape waits only 200 ms for the new id; a slower chart would leave an untracked shape behind
+          // that no later sync removes. Look again before calling it failed.
+          for (let i = 0; !id && i < 10; i++) {
+            await new Promise((z) => setTimeout(z, 150));
+            id = (await shapeIds()).find((x) => !before.has(x)) || null;
+          }
+          if (id) {
+            state.ids.push(id);
             saveState(state);
-            say({ created: r.entity_id, shape: s.shape });
+            say({ created: id, shape: s.shape });
           } else {
             say({ failed: s.shape });
           }

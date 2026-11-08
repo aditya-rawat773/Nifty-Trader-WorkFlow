@@ -1510,12 +1510,12 @@ class Liquidity(unittest.TestCase):
                   "day_hl": (22600, 22800), "research": research}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(report)
-        self.assertEqual(len(shapes), 3)
-        self.assertEqual(shapes[1]["text"], "Trade 1 · CE confirmed · 22,720.00")
-        self.assertEqual([s["point"]["price"] for s in shapes[1:]], [22720, 22702])
-        self.assertTrue(all(s["point"]["time"] == chart.stamp_ts(at("10:25").isoformat()) for s in shapes[1:]))
-        self.assertEqual(shapes[1]["overrides"]["linecolor"], chart.GREEN)
-        self.assertEqual(shapes[2]["overrides"]["linestyle"], 2)
+        self.assertEqual(len(shapes), 2)                           # summary + one arrow; no trigger/stop lines
+        self.assertEqual(shapes[0]["text"], "Quant · LS 1")
+        arrow = shapes[1]
+        self.assertEqual((arrow["shape"], arrow["text"], arrow["overrides"]["arrowColor"]), ("arrow_up", "LS", chart.GREEN))
+        self.assertEqual(arrow["point"]["time"], chart.stamp_ts(at("10:20").isoformat()))   # on the confirming candle
+        self.assertEqual(arrow["point"]["price"], 22723.1)                # below it (no candle range: the close - 3)
         with mock.patch.object(chart, "LAYOUT", "/chart/another-layout/"):
             self.assertEqual(chart.research_shapes(report), [])
 
@@ -1592,8 +1592,7 @@ class Liquidity(unittest.TestCase):
             _, watch = shapes
             self.assertEqual(watch["shape"], "rectangle")
             self.assertEqual((watch["point"]["price"], watch["point2"]["price"]), (22720, 22703))
-            self.assertIn("Trade 2 · PE watch by 10:30\n5m close below 22,703.00", watch["text"])
-            self.assertIn("Invalidation 22,720.00", watch["text"])
+            self.assertEqual(watch["text"], "LS PE watch · close < 22,703.00 by 10:30 · invalid > 22,720.00")
             self.assertEqual(watch["overrides"]["color"], chart.AMBER)
             self.assertEqual(watch["point"]["time"], chart.stamp_ts(plan["sweep_known_at"]))
             self.assertEqual(watch["point2"]["time"], chart.stamp_ts(plan["deadline"]))
@@ -1652,10 +1651,13 @@ class Liquidity(unittest.TestCase):
         report = {"session": D.isoformat(), "close": base, "day_hl": (base - 50, base + 50),
                   "research": {"caption": "Quant", "confirmations": [], "paper": paper}}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
-            lines = chart.research_shapes(report)[-3:]
-        self.assertEqual([s["point"]["price"] for s in lines], [base, base - 21, base + 31.5])
-        self.assertEqual([s["overrides"]["linecolor"] for s in lines], [chart.BLUE, chart.RED, chart.GREEN])
-        self.assertEqual(lines[0]["point2"]["time"], chart.stamp_ts(at("10:10").isoformat()))
+            shapes = chart.research_shapes(report)
+        target, stop = [s for s in shapes if s["shape"] == "rectangle"]
+        self.assertEqual((target["point"]["price"], target["point2"]["price"], target["text"]), (base + 31.5, base, "P1"))
+        self.assertEqual((stop["point"]["price"], stop["point2"]["price"]), (base, base - 21))
+        self.assertEqual((target["overrides"]["color"], stop["overrides"]["color"]), (chart.GREEN, chart.RED))
+        self.assertEqual(target["point2"]["time"], chart.stamp_ts(at("10:10").isoformat()))
+        self.assertIn("paper P1 +1.50R = +1.50R", shapes[0]["text"])
 
     def test_research_eod_failure_does_not_raise(self):
         sd = load("trader-liquidity", "sweepday")
@@ -1815,7 +1817,7 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(snapshot.call_args.kwargs["through"], "10:40")
             observation = {"session": D.isoformat(), "close": 22710, "research": screen}
             shapes = sd.TV.research_shapes(observation)
-            self.assertTrue(any("Experimental LP-PULLBACK" in shape.get("text", "") for shape in shapes))
+            self.assertTrue(any(shape.get("text", "").startswith("PB CE watch · close > 22,715.00") for shape in shapes))
             self.assertTrue(any(shape["shape"] == "rectangle" for shape in shapes))
             later = dict(screen, through=at("10:25"), patterns=dict(patterns, pending=[], confirmations=[signal]))
             sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
@@ -1824,7 +1826,7 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(send.call_args.args[0], "EXPERIMENTAL LP-PULLBACK CONFIRMED (CE)")
             self.assertIn("stop reference · 22,700.00", send.call_args.args[1])
             shapes = sd.TV.research_shapes(dict(observation, research=later))
-            self.assertTrue(any("Experimental LP-PULLBACK · CE confirmed" in shape.get("text", "") for shape in shapes))
+            self.assertTrue(any(shape["shape"] == "arrow_up" and shape["text"] == "PB" for shape in shapes))
             self.assertFalse(any(shape["shape"] == "rectangle" for shape in shapes))
 
     def test_pattern_opt_in_reaches_live_screen_and_review_without_orders(self):

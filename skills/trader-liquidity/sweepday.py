@@ -531,6 +531,7 @@ def quant_read(data, screen):
     return {"workflow": "quant-only", "session": data["day"].isoformat(), "as_of": N.stamp(data["now"]),
             "last_bar": N.stamp(bars[-1]["t"]) if bars else None, "close": close,
             "day_hl": (min(b["l"] for b in bars), max(b["h"] for b in bars)) if bars else (close, close),
+            "candles": {N.stamp(b["t"]).replace(" ", "T"): [b["l"], b["h"]] for b in bars},   # arrow placement
             "research": screen}
 
 
