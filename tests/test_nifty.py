@@ -1510,14 +1510,7 @@ class Liquidity(unittest.TestCase):
                   "day_hl": (22600, 22800), "research": research}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(report)
-        self.assertEqual(len(shapes), 2)                           # summary + the swept box; no trigger/stop lines
-        self.assertEqual(shapes[0]["text"], "Quant · LS 1")
-        box = shapes[1]
-        self.assertEqual((box["shape"], box["text"], box["overrides"]["color"]),
-                         ("rectangle", "SSL swept 10:15 (pool 22,720.00) -> long", chart.GREEN))
-        self.assertEqual((box["point"]["time"], box["point2"]["time"]),     # 30 min before the sweep candle -> the
-                         (chart.stamp_ts(at("10:15").isoformat()) - 1800, chart.stamp_ts(at("10:25").isoformat())))
-        self.assertEqual((box["point"]["price"], box["point2"]["price"]), (22721.5, 22718.5))   # confirmation
+        self.assertEqual(shapes, [])                 # a confirmation alone draws nothing: no arrow, text or lines
         with mock.patch.object(chart, "LAYOUT", "/chart/another-layout/"):
             self.assertEqual(chart.research_shapes(report), [])
 
@@ -1591,14 +1584,14 @@ class Liquidity(unittest.TestCase):
                 mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT), \
                 mock.patch.object(chart, "snapshot", side_effect=chart.TVError("unavailable")) as snapshot:
             shapes = chart.research_shapes(o)
-            _, watch = shapes
+            [watch] = shapes
             self.assertEqual(watch["shape"], "rectangle")
             self.assertEqual((watch["point"]["price"], watch["point2"]["price"]), (22720, 22703))
             self.assertEqual(watch["text"], "LS PE watch · close < 22,703.00 by 10:30 · invalid > 22,720.00")
             self.assertEqual(watch["overrides"]["color"], chart.AMBER)
             self.assertEqual(watch["point"]["time"], chart.stamp_ts(plan["sweep_known_at"]))
             self.assertEqual(watch["point2"]["time"], chart.stamp_ts(plan["deadline"]))
-            self.assertEqual(chart.research_shapes(dict(o, research=dict(screen, pending=[]))), shapes[:1])
+            self.assertEqual(chart.research_shapes(dict(o, research=dict(screen, pending=[]))), [])
             sd.notify_research(CFG, screen, at("10:21"), chart_drawn=True)
             send.assert_called_once()
             self.assertEqual(send.call_args.args[0], "Trade 2 · QUANT WATCH · SHORT (PE)")
@@ -1659,9 +1652,7 @@ class Liquidity(unittest.TestCase):
                          (base, 630, 420))                              # target +31.5, stop -21, in 0.05 ticks
         self.assertEqual((box["point"]["time"], box["point2"]["time"]),
                          (chart.stamp_ts(at("10:00").isoformat()), chart.stamp_ts(at("10:10").isoformat())))
-        [label] = [s for s in shapes if s["shape"] == "text" and s["text"].startswith("LONG P1")]
-        self.assertEqual((label["text"], label["overrides"]["borderColor"]), ("LONG P1 (CE) · LS · target +1.50R", chart.GREEN))
-        self.assertIn("paper P1 +1.50R = +1.50R", shapes[0]["text"])
+        self.assertEqual(shapes, [box])                                   # no labels, arrows or P&L
 
     def test_research_eod_failure_does_not_raise(self):
         sd = load("trader-liquidity", "sweepday")
@@ -1830,8 +1821,7 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(send.call_args.args[0], "EXPERIMENTAL LP-PULLBACK CONFIRMED (CE)")
             self.assertIn("stop reference · 22,700.00", send.call_args.args[1])
             shapes = sd.TV.research_shapes(dict(observation, research=later))
-            self.assertTrue(any(shape["shape"] == "arrow_up" and shape["text"] == "PB" for shape in shapes))
-            self.assertFalse(any(shape["shape"] == "rectangle" for shape in shapes))
+            self.assertEqual(shapes, [])                                  # confirmed, not traded: the watch box goes
 
     def test_pattern_opt_in_reaches_live_screen_and_review_without_orders(self):
         sd = load("trader-liquidity", "sweepday")

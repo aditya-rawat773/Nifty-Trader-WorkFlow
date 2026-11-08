@@ -68,16 +68,14 @@ def watch_box(start, end, trigger, invalidation, text, short):
                           "bold": False, "horzLabelsAlign": "left", "vertLabelsAlign": "top" if short else "bottom"}}
 
 
-# ------------------------------------------------------------------ the Quant research chart
-# One summary line; the pools as thin levels labelled at the right edge; open watches as faint amber boxes. Each
-# LS-SWEEP signal is a grey box on the swept pool saying what came of it ("BSL swept 10:25 (PDH) -> short stopped",
-# "... -> long SKIP (stop 49 pts away)"); an LP signal is an arrow on its candle. A pool taken without a signal is a
-# grey "SSL taken 10:00" box. Each paper trade is TradingView's long / short position box from entry to exit with
-# one result label. No trigger or stop-reference lines.
+# ------------------------------------------------------------------ the Quant research chart (clean)
+# Only three things: the levels the strategy watches (PDH / PDL solid, swings dotted; labelled at the right edge while
+# resting, grey and unlabelled once taken), a faint amber watch box where a trade may come, and TradingView's long /
+# short position box once it does. No arrows, no results or P&L, no summary text.
 
-PURPLE = "#a78bfa"
 SHORT = {"LS-SWEEP": "LS", "LP-BREAKOUT": "BO", "LP-PULLBACK": "PB", "LP-SWEPT-PULLBACK": "SP", "LP-REVERSAL": "RV"}
 POOL_NAMES = {"PDH": "PDH", "PDL": "PDL"}
+SOLID, DOTTED = 0, 1                              # TradingView line styles
 
 
 def level_line(start, end, price, text, color, width, style, above):
@@ -87,26 +85,9 @@ def level_line(start, end, price, text, color, width, style, above):
                                         "vertLabelsAlign": "bottom" if above else "top"}}
 
 
-def pool_name(p):
-    """'PDH', 'PDL', 'swing high 09:50' (the swing candle)."""
-    if p["type"] in ("PDH", "PDL"):
-        return p["type"]
-    return "swing %s %s" % ("high" if p["side"] == "resistance" else "low", N.now_ist(p["created_at"]).strftime("%H:%M"))
-
-
-def zone_box(t0, t1, price, text, color, above, fill="rgba(149,152,161,0.25)"):
-    """A thin grey box on a pool (price -+ 1.5), labelled above (BSL) or below (SSL) it, as the sweep chart drew."""
-    return {"shape": "rectangle", "point": {"time": t0, "price": round(price + 1.5, 2)},
-            "point2": {"time": max(t1, t0 + 300), "price": round(price - 1.5, 2)}, "text": text,
-            "overrides": {"color": color, "linewidth": 1, "fillBackground": True, "backgroundColor": fill,
-                          "textColor": color, "fontSize": 10, "horzLabelsAlign": "left",
-                          "vertLabelsAlign": "bottom" if above else "top"}}
-
-
-def pool_lines(o, pools, recent_used=4, swept=()):
-    """Resting pools near the day's range run to 15:25 with the label at the right edge. A used PDH/PDL and the latest
-    few used swings become grey "SSL taken 10:00" boxes up to the candle that took them, unless a signal's swept box
-    (prices in `swept`) already marks that pool."""
+def pool_lines(o, pools, recent_used=4):
+    """Resting pools near the day's range run to 15:25 with the label at the right edge; a taken PDH/PDL and the
+    latest few taken swings stop, grey and unlabelled, at the candle that took them. PDH/PDL solid, swings dotted."""
     day_open, day_end = ts(o["session"], "09:15"), ts(o["session"], "15:25")
     lo, hi = o.get("day_hl") or (o["close"], o["close"])
     pad = max(30.0, 0.5 * (hi - lo))
@@ -116,20 +97,16 @@ def pool_lines(o, pools, recent_used=4, swept=()):
     shown = resting + [p for p in used if major(p)] + [p for p in used if not major(p)][-recent_used:]
     shapes = []
     for p in [p for p in shown if p["status"] == "consumed"]:
-        if any(abs(p["price"] - x) < 0.01 for x in swept):
-            continue
-        end = stamp_ts(p["consumed_at"])
-        took = N.now_ist(p["consumed_at"]) - datetime.timedelta(minutes=5)
-        high = p["side"] == "resistance"
-        shapes.append(zone_box(max(end - 1800, day_open), end, p["price"], "%s taken %s (%s)" % (
-            "BSL" if high else "SSL", took.strftime("%H:%M"), pool_name(p)), GREY, high))
+        start = max(stamp_ts(p["created_at"]), day_open)
+        shapes.append(level_line(start, max(stamp_ts(p["consumed_at"]), start + 300), p["price"], "", GREY,
+                                 1, SOLID if major(p) else DOTTED, p["side"] == "resistance"))
     near = max(8.0, 0.025 * (hi - lo))           # labels closer than this would overlap: one label for the group
     labelled = []
     for p in sorted((p for p in shown if p["status"] != "consumed"), key=lambda p: p["price"]):
         high = p["side"] == "resistance"
         name = POOL_NAMES.get(p["type"]) or ("Swing H" if high else "Swing L")
         line = level_line(max(stamp_ts(p["created_at"]), day_open), day_end, p["price"], "%s %s" % (name, N.num(p["price"])),
-                          RED if high else GREEN, 2 if major(p) else 1, 0 if major(p) else 2, high)
+                          RED if high else GREEN, 2 if major(p) else 1, SOLID if major(p) else DOTTED, high)
         prev = labelled[-1] if labelled else None
         if prev and prev[0]["side"] == p["side"] and p["price"] - prev[0]["price"] < near and not major(p) and not major(prev[0]):
             prev[1]["text"] += " · %s" % N.num(p["price"])
@@ -140,165 +117,23 @@ def pool_lines(o, pools, recent_used=4, swept=()):
     return shapes
 
 
-RESULT = {"target": "target", "stop": "stopped", "time": "flat 15:15", "open": "open", "awaiting_entry": "entry at the next open"}
-SKIP = {"position_open": "a trade was open", "daily_loss_limit": "day loss limit reached",
-        "entry_beyond_stop": "entry beyond the stop", "after_flat_time": "after 15:15"}
-
-
-def signal_rows(review):
-    """Every signal the chart marks, with what came of it: the paper plan's trades and skips (one row per same-close
-    group), or, without a plan, the bare confirmations."""
-    paper = review.get("paper")
-    if paper is not None:
-        return [dict(t, traded=True) for t in paper.get("trades", ())] + \
-               [dict(k, traded=False, max_trades=paper["rules"]["max_trades"]) for k in paper.get("skipped", ())]
-    rows = [{"confirmed_at": c["confirmed_at"], "side": c["side"], "families": ["LS-SWEEP"],
-             "signal_ids": ["LS/%s" % c["trade_number"]]} for c in review.get("confirmations", ())]
-    rows += [{"confirmed_at": c["confirmed_at"], "side": c["side"], "families": [c["family"]],
-              "signal_ids": [c["pattern_id"]] if c.get("pattern_id") else []}
-             for c in (review.get("patterns") or {}).get("confirmations", ())]
-    return rows
-
-
-def outcome(row):
-    """'stopped', 'target', 'open', 'entry at the next open', 'SKIP (stop 49 pts away)'; '' without a paper plan."""
-    if "reason" in row:
-        why = row["reason"]
-        text = ("stop %.0f pts away" % row["risk"] if why == "stop_over_cap" else
-                "%d trades today" % row["max_trades"] if why == "max_trades" else SKIP.get(why, why.replace("_", " ")))
-        if row.get("planned_at_confirmation"):
-            text += "; announced at the confirmation"
-        return "SKIP (%s)" % text
-    return RESULT.get(row["status"], row["status"]) if "status" in row else ""
-
-
-def swept_boxes(review, rows):
-    """One grey box per swept pool, from 30 minutes before the sweep candle to the confirmation, saying what each
-    LS-SWEEP signal on it came to. Signals on the same pool within an hour share one box. Returns (shapes, rows that
-    were not sweeps, the swept pool prices)."""
-    ls = {"LS/%s" % c["trade_number"]: c for c in review.get("confirmations", ())}
-    pools = review.get("pools") or ()
-    boxes, others = [], []
-    for row in sorted(rows, key=lambda r: r["confirmed_at"]):
-        c = next((ls[i] for i in row.get("signal_ids", ()) if i in ls), None)
-        if c is None:
-            others.append(row)
-            continue
-        long_ = c["side"] == "CE"
-        price = c.get("pool", c["trigger"])
-        swept = N.now_ist(c["sweep_known_at"]) - datetime.timedelta(minutes=5)
-        res = outcome(row)
-        more = [SHORT.get(f, f) for f in row.get("families", ()) if f != "LS-SWEEP"]
-        what = "%s%s%s" % ("long" if long_ else "short", " " + res if res else "", " (+%s)" % "+".join(more) if more else "")
-        last = boxes[-1] if boxes else None
-        if last and last["side"] == c["side"] and abs(last["price"] - price) < 2 and \
-                stamp_ts(c["sweep_known_at"]) - last["t1"] <= 3600:
-            last["text"] += "; %s -> %s" % (swept.strftime("%H:%M"), what)
-            last["t1"] = stamp_ts(c["confirmed_at"])
-            continue
-        p = next((p for p in pools if abs(p["price"] - price) < 0.01 and (p["side"] == "support") == long_), None)
-        name = pool_name(p) if p else "pool %s" % N.num(price)
-        boxes.append({"side": c["side"], "price": price, "t0": stamp_ts(c["sweep_known_at"]) - 300 - 1800,
-                      "t1": stamp_ts(c["confirmed_at"]),
-                      "text": "%s swept %s (%s) -> %s" % ("SSL" if long_ else "BSL", swept.strftime("%H:%M"), name, what)})
-    shapes = [zone_box(b["t0"], b["t1"], b["price"], b["text"], GREEN if b["side"] == "CE" else RED, b["side"] == "PE")
-              for b in boxes]
-    return shapes, others, [b["price"] for b in boxes]
-
-
-def signal_marks(o, rows):
-    """An arrow on each LP signal's candle: green up / red down if it became a paper trade, grey if it was skipped.
-    A skip names its reason the first time that reason comes up in the day; later ones are bare grey arrows."""
-    lo, hi = o.get("day_hl") or (o["close"], o["close"])
-    gap = max(2.0, 0.015 * (hi - lo))
-    candles = o.get("candles") or {}
-    marks, seen, said = [], set(), set()
-    for row in sorted(rows, key=lambda r: (r["confirmed_at"], not r.get("traded", True))):
-        if (row["confirmed_at"], row["side"]) in seen:
-            continue
-        seen.add((row["confirmed_at"], row["side"]))
-        candle = (N.now_ist(row["confirmed_at"]) - datetime.timedelta(minutes=5)).isoformat()
-        price = row.get("reference", o["close"])
-        low, high = candles.get(candle) or (price, price)
-        up = row["side"] == "CE"
-        traded = row.get("traded", True)
-        color = (GREEN if up else RED) if traded else GREY
-        why = "" if traded else outcome(row)
-        text = "+".join(SHORT.get(f, f) for f in row["families"]) + (" " + why if why and why not in said else "")
-        said.add(why)
-        marks.append({"shape": "arrow_up" if up else "arrow_down",
-                      "point": {"time": stamp_ts(candle), "price": round(low - gap if up else high + gap, 2)},
-                      "text": text, "overrides": {"arrowColor": color, "color": color, "fontsize": 10, "bold": True}})
-    return marks
-
-
-def position_shapes(t, upto, lot=None):
-    """A paper trade as TradingView's long / short position box (entry, stop, target) from its entry to its exit, or
-    to the latest candle while it runs, and one result label on the target side."""
+def position_box(t, upto):
+    """A paper trade as TradingView's long / short position box (entry, stop, target), from its entry to its exit, or
+    to the latest candle while it runs. No label."""
     start = stamp_ts(t["entry_at"])
     end = stamp_ts(t["exit_at"]) if t.get("exit_at") else max(upto, start + 300)
-    short = t["side"] == "PE"
-    box = {"shape": "short_position" if short else "long_position",
-           "point": {"time": start, "price": t["entry"]}, "point2": {"time": max(end, start + 600), "price": t["entry"]},
-           "overrides": {"profitLevel": round(abs(t["target"] - t["entry"]) / TICK),
-                         "stopLevel": round(abs(t["entry"] - t["stop"]) / TICK), "showPriceLabels": False}}
-    r = t.get("R")
-    res = RESULT.get(t["status"], t["status"])
-    if r is not None and t["status"] != "awaiting_entry":
-        res += " %+.2fR" % r
-        if lot:                                                # spot points at 0.5 delta, before costs
-            rs = r * t["risk"] * 0.5 * lot
-            res += " (≈ %s₹{:,.0f} a lot)".format(abs(rs)) % ("-" if rs < 0 else "")
-    text = "%s P%s (%s) · %s · %s" % ("SHORT" if short else "LONG", t["number"], t["side"],
-                                       "+".join(SHORT.get(f, f) for f in t["families"]), res)
-    col = GREY if t["status"] in ("open", "awaiting_entry") or not r else GREEN if r > 0 else RED
-    label = {"shape": "text", "point": {"time": start, "price": t["target"]}, "text": text,
-             "overrides": {"color": col, "fontsize": 11, "bold": True, "fillBackground": True,
-                           "backgroundColor": "rgba(19,23,34,0.85)", "drawBorder": True, "borderColor": col}}
-    return [box, label]
-
-
-def headline_price(o):
-    """Where the summary line sits at 09:15: in the middle of the empty space above (or below) the first hour's
-    candles, inside the day's range so it is always on the picture."""
-    lo, hi = o.get("day_hl") or (o["close"], o["close"])
-    candles = o.get("candles") or {}
-    hour_end = "%sT10:15:00" % o["session"]
-    early = [v for k, v in candles.items() if k < hour_end]
-    if not early:
-        return round(hi, 2)
-    top, bottom = hi - max(h for _, h in early), min(l for l, _ in early) - lo
-    if top >= bottom:
-        return round(hi - top / 2, 2)
-    return round(lo + bottom / 2, 2)
-
-
-def headline(review):
-    """One line: what the strategy saw and did today."""
-    patterns = review.get("patterns") or {}
-    paper = review.get("paper")
-    parts = ["Quant", "LS %d" % len(review.get("confirmations", ()))]
-    taken = ["%s taken %s" % (p["type"], (N.now_ist(p["consumed_at"]) - datetime.timedelta(minutes=5)).strftime("%H:%M"))
-             for p in review.get("pools") or () if p["type"] in ("PDH", "PDL") and p["status"] == "consumed"]
-    if patterns:
-        parts.append("LP %d" % sum(patterns.get("counts", {}).values()))
-    if paper is not None:
-        trades = paper.get("trades", ())
-        results = ", ".join("P%s %s" % (t["number"], "%+.2fR" % t["R"] if t.get("R") is not None and t["status"] != "open"
-                                        else "open" if t["status"] == "open" else "waiting")
-                            for t in trades)
-        parts.append("paper %s = %+.2fR" % (results, paper.get("day_r", 0.0)) if trades else "no paper trade")
-    return " · ".join(parts + taken)
+    return {"shape": "short_position" if t["side"] == "PE" else "long_position",
+            "point": {"time": start, "price": t["entry"]}, "point2": {"time": max(end, start + 600), "price": t["entry"]},
+            "overrides": {"profitLevel": round(abs(t["target"] - t["entry"]) / TICK),
+                          "stopLevel": round(abs(t["entry"] - t["stop"]) / TICK), "showPriceLabels": False}}
 
 
 def research_shapes(o):
-    """The Quant research chart: summary, pools, open watches, swept boxes, LP arrows and paper position boxes."""
+    """The Quant research chart: the levels, open watch boxes and paper trades' position boxes."""
     review = o.get("research")
     if not review or LAYOUT != CLAUDE_LAYOUT:
         return []
-    lo, hi = o.get("day_hl") or (o["close"], o["close"])
-    shapes = [{"shape": "text", "point": {"time": ts(o["session"], "09:15"), "price": headline_price(o)},
-               "text": headline(review), "overrides": {"color": PURPLE, "fontsize": 11, "bold": True}}]
+    shapes = []
     for setup in review.get("pending", ()):
         short = setup["side"] == "PE"
         deadline = N.now_ist(setup["deadline"]).strftime("%H:%M")
@@ -313,14 +148,11 @@ def research_shapes(o):
                                              "<" if short else ">", N.num(plan["trigger"]))
         shapes.append(watch_box(stamp_ts(plan["opened_at"]), stamp_ts(plan["deadline"]),
                                 plan["trigger"], plan["invalidation"], text, short))
-    swept, others, prices = swept_boxes(review, signal_rows(review))
-    shapes.extend(pool_lines(o, review.get("pools") or (), swept=prices))
-    shapes.extend(swept)
-    shapes.extend(signal_marks(o, others))
+    shapes.extend(pool_lines(o, review.get("pools") or ()))
     upto = stamp_ts(o["last_bar"]) + 300 if o.get("last_bar") else ts(o["session"], "15:15")
     for trade in (review.get("paper") or {}).get("trades", ()):
         if trade.get("entry_at"):
-            shapes.extend(position_shapes(trade, upto, o.get("lot")))
+            shapes.append(position_box(trade, upto))
     return shapes
 
 
