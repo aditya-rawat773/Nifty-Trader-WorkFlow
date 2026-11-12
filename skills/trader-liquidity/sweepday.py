@@ -179,6 +179,7 @@ def research_messages(screen):
     through = screen["through"]
     stamp = through.isoformat()
     session = through.strftime("%d %b %Y")
+    structure = research_review().structure_lines(screen["structure"]) if screen.get("structure") else ()
     for plan in screen.get("pending", ()):
         if plan["sweep_known_at"] != stamp:
             continue
@@ -196,6 +197,7 @@ def research_messages(screen):
             f"Invalidation · {'Low below' if long else 'High above'} {N.num(plan['invalidation'])}",
             validity,
             f"Swept level · {N.num(plan['pool'])}",
+            *structure,
         ))
         yield title, text, "planning", side
     for signal in screen["confirmations"]:
@@ -213,6 +215,7 @@ def research_messages(screen):
             f"Structure stop reference · {N.num(signal['stop'])}",
             f"Watch opened · {opened:%H:%M} IST",
             f"Variants · {' / '.join(signal['variants'])}",
+            *structure,
         ))
         yield title, text, "confirmed", side
     for watch in screen.get("closed_watches", ()):
@@ -232,7 +235,7 @@ def research_messages(screen):
             }[reason]
         title = f"Trade {watch['trade_number']} · QUANT {status} ({side})"
         yield title, f"{session} · {through:%H:%M} IST · {detail}.", "closed", side
-    yield from pattern_messages(screen)
+    yield from pattern_messages(screen, structure)
     yield from paper_messages(screen)
 
 
@@ -282,28 +285,32 @@ def paper_messages(screen):
             yield (f"Paper · CANCEL {k['side']} at the open", f"{head}\n{' / '.join(k['families'])}: {why}.", "closed", k["side"])
 
 
-def pattern_messages(screen):
+def pattern_messages(screen, structure=()):
     """Experimental families remain distinct from the registered LS signals."""
     stamp = screen["through"].isoformat()
     patterns = screen.get("patterns", {})
     for plan in patterns.get("pending", ()):
         if plan["opened_at"] == stamp:
             long = plan["side"] == "CE"
+            context = structure if plan["family"] == "LP-PULLBACK" else ()
             yield (f"EXPERIMENTAL {plan['family']} WATCH ({plan['side']})",
-                   f"NIFTY spot · {screen['through']:%d %b %H:%M} IST\n"
-                   f"Pool · {N.num(plan['pool'])}\n"
-                   f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}\n"
-                   f"Invalidation · {N.num(plan['invalidation'])}\n"
-                   f"Deadline · {N.now_ist(plan['deadline']):%H:%M} IST",
+                   "\n".join((f"NIFTY spot · {screen['through']:%d %b %H:%M} IST",
+                              f"Pool · {N.num(plan['pool'])}",
+                              f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}",
+                              f"Invalidation · {N.num(plan['invalidation'])}",
+                              f"Deadline · {N.now_ist(plan['deadline']):%H:%M} IST",
+                              *context)),
                    "planning", plan["side"])
     for signal in patterns.get("confirmations", ()):
         if signal["confirmed_at"] == stamp:
+            context = structure if signal["family"] == "LP-PULLBACK" else ()
             yield (f"EXPERIMENTAL {signal['family']} CONFIRMED ({signal['side']})",
-                   f"NIFTY spot · {screen['through']:%d %b %H:%M} IST\n"
-                   f"Pool · {N.num(signal['pool'])}\n"
-                   f"Confirming close · {N.num(signal['price'])}\n"
-                   f"Structure stop reference · {N.num(signal['stop'])}\n"
-                   "Research observation; no option fill.", "confirmed", signal["side"])
+                   "\n".join((f"NIFTY spot · {screen['through']:%d %b %H:%M} IST",
+                              f"Pool · {N.num(signal['pool'])}",
+                              f"Confirming close · {N.num(signal['price'])}",
+                              f"Structure stop reference · {N.num(signal['stop'])}",
+                              *context, "Research observation; no option fill.")),
+                   "confirmed", signal["side"])
 
 
 def notify_research(cfg, screen, now, *, chart_drawn=False):

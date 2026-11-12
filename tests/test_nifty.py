@@ -1539,28 +1539,38 @@ class Liquidity(unittest.TestCase):
                 "trigger": 22720, "invalidation": 22703, "pool": 22710, "trade_number": 1}
         confirmed = dict(plan, known="10:25", confirmed_at=at("10:25").isoformat(), price=22726.10,
                          stop=22702, variants=["LS-001", "LS-003"])
+        structure = {"60": {"bias": "bearish"},
+                     "15": {"bias": "bullish", "protected": 22690, "continuation": 22740,
+                            "closed_at": at("10:15").isoformat(),
+                            "last_break": {"kind": "bos", "level": 22710, "at": at("10:00").isoformat()},
+                            "sweeps": [{"side": "high", "level": 22740}]}}
         with tempfile.TemporaryDirectory() as home, mock.patch.object(N, "HOME", home), \
                 mock.patch.object(N, "telegram", return_value=True) as send, mock.patch.object(sd, "log"), \
                 mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT), \
                 mock.patch.object(chart, "snapshot", side_effect=["planning.png", "confirmed.png"]) as snap:
-            pending = {"through": at("10:20"), "pending": [plan], "confirmations": []}
+            pending = {"through": at("10:20"), "pending": [plan], "confirmations": [], "structure": structure}
             sd.notify_research(CFG, pending, at("10:21"), chart_drawn=True)
             sd.notify_research(CFG, pending, at("10:21"), chart_drawn=True)
             self.assertEqual(send.call_count, 1)
             self.assertEqual(send.call_args.args[0], "Trade 1 · QUANT WATCH · LONG (CE)")
             self.assertIn("Trigger · Close above 22,720.00\nInvalidation · Low below 22,703.00\n"
                           "Valid through · 10:50 IST", send.call_args.args[1])
+            self.assertIn("1H bearish · 15m bullish", send.call_args.args[1])
+            self.assertIn("BOS above 22,710.00 · 22 Oct 10:00 IST · Protected low 22,690.00", send.call_args.args[1])
+            self.assertIn("Continuation high 22,740.00", send.call_args.args[1])
+            self.assertIn("15m wick sweep · high 22,740.00", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "planning.png")
             self.assertEqual(snap.call_args.kwargs["through"], "10:55")
             self.assertEqual(snap.call_args.kwargs["since"], "09:15")
 
-            later = {"through": at("10:25"), "pending": [], "confirmations": [confirmed]}
+            later = dict(pending, through=at("10:25"), pending=[], confirmations=[confirmed])
             sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
             sd.notify_research(CFG, later, at("10:26"), chart_drawn=True)
             self.assertEqual(send.call_count, 2)
             self.assertEqual(send.call_args.args[0], "Trade 1 · QUANT CONFIRMED · LONG (CE)")
             self.assertIn("Confirming close · 22,726.10", send.call_args.args[1])
             self.assertIn("Watch opened · 10:20 IST\nVariants · LS-001 / LS-003", send.call_args.args[1])
+            self.assertIn("1H bearish · 15m bullish", send.call_args.args[1])
             self.assertEqual(send.call_args.kwargs["photo"], "confirmed.png")
             self.assertEqual(snap.call_count, 2)
             self.assertEqual(snap.call_args.kwargs["through"], "10:40")
@@ -1799,7 +1809,8 @@ class Liquidity(unittest.TestCase):
         signal = dict(plan, confirmed_at=at("10:25").isoformat(), price=22717, stop=22700)
         patterns = {"counts": {"LP-PULLBACK": 0}, "pending": [plan], "confirmations": []}
         screen = {"through": at("10:20"), "caption": "Quant Research", "confirmations": [],
-                  "patterns": patterns}
+                  "patterns": patterns, "structure": {"60": {"bias": "bullish"},
+                                                      "15": {"bias": "unconfirmed", "last_break": None, "sweeps": []}}}
         with tempfile.TemporaryDirectory() as home, mock.patch.object(N, "HOME", home), \
                 mock.patch.object(N, "telegram", return_value=True) as send, mock.patch.object(sd, "log"), \
                 mock.patch.object(sd.TV, "LAYOUT", sd.TV.CLAUDE_LAYOUT), \
@@ -1809,6 +1820,7 @@ class Liquidity(unittest.TestCase):
             send.assert_called_once()
             self.assertEqual(send.call_args.args[0], "EXPERIMENTAL LP-PULLBACK WATCH (CE)")
             self.assertIn("Close above 22,715.00", send.call_args.args[1])
+            self.assertIn("1H bullish · 15m unconfirmed", send.call_args.args[1])
             self.assertEqual(snapshot.call_args.kwargs["through"], "10:40")
             observation = {"session": D.isoformat(), "close": 22710, "research": screen}
             shapes = sd.TV.research_shapes(observation, "boxes")
@@ -1820,6 +1832,7 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(send.call_count, 2)
             self.assertEqual(send.call_args.args[0], "EXPERIMENTAL LP-PULLBACK CONFIRMED (CE)")
             self.assertIn("stop reference · 22,700.00", send.call_args.args[1])
+            self.assertIn("1H bullish · 15m unconfirmed", send.call_args.args[1])
             shapes = sd.TV.research_shapes(dict(observation, research=later))
             self.assertEqual(shapes, [])                                  # confirmed, not traded: the watch box goes
 
@@ -2105,6 +2118,69 @@ class LiquiditySessionRetest(unittest.TestCase):
         self.assertEqual(audit(session, rows, screen)["groups"][0]["blocked"], "entry_at_or_beyond_stop")
         with self.assertRaisesRegex(ValueError, "complete"):
             audit(session, rows[:-1], screen)
+
+
+class QuantMarketStructure(unittest.TestCase):
+    def test_wick_sweeps_continuations_and_protected_swing_shifts(self):
+        from quant_research.market_structure import MarketStructure
+        from quant_research.models import Bar
+
+        step = datetime.timedelta(minutes=15)
+        prices = [
+            (105, 97, 101), (106, 96, 101), (110, 90, 101), (107, 97, 102), (108, 99, 104),
+            (112, 98, 109), (114, 100, 112), (120, 105, 115), (118, 103, 110), (117, 104, 111),
+            (123, 102, 120), (125, 104, 122), (124, 100, 102), (120, 99, 101), (118, 97, 99),
+            (116, 92, 96), (115, 94, 97), (113, 95, 100), (114, 90, 91), (116, 94, 114),
+            (118, 95, 116),
+        ]
+        structure = MarketStructure()
+        states = []
+        for i, (high, low, close) in enumerate(prices):
+            structure.observe(Bar(at("09:15") + i * step, close, high, low, close, step))
+            states.append(structure.snapshot())
+
+        self.assertIsNone(states[5]["last_break"])
+        self.assertEqual(states[5]["sweeps"], [{"boundary": "range", "side": "high", "level": 110}])
+        self.assertEqual((states[6]["bias"], states[6]["protected"]), ("bullish", 97))
+        self.assertEqual(states[6]["last_break"]["kind"], "initial_break")
+        self.assertIsNone(states[8]["continuation"])
+        self.assertEqual(states[9]["continuation"], 120)
+        self.assertEqual(states[10]["sweeps"], [{"boundary": "continuation", "side": "high", "level": 120}])
+        self.assertEqual(states[11]["last_break"], {"kind": "bos", "level": 120, "at": at("12:15").isoformat()})
+        self.assertEqual(states[11]["protected"], 102)
+        self.assertEqual(states[12]["sweeps"], [{"boundary": "protected", "side": "low", "level": 102}])
+        self.assertEqual(states[12]["bias"], "bullish")
+        self.assertEqual((states[13]["last_break"]["kind"], states[13]["bias"], states[13]["protected"]),
+                         ("market_shift", "bearish", 125))
+        self.assertEqual((states[18]["last_break"]["kind"], states[18]["protected"]), ("bos", 115))
+        self.assertEqual(states[19]["sweeps"], [{"boundary": "protected", "side": "high", "level": 115}])
+        self.assertEqual((states[20]["last_break"]["kind"], states[20]["bias"], states[20]["protected"]),
+                         ("market_shift", "bullish", 90))
+
+    def test_live_and_review_use_only_full_higher_timeframe_candles(self):
+        from quant_research.data import Dataset
+        from quant_research.models import Bar, Session
+        from quant_research.review import IntradayScreen, session_screen
+
+        previous_day = D - datetime.timedelta(days=1)
+        previous = Session(previous_day, at("09:15", previous_day), at("15:30", previous_day))
+        session = Session(D, at("09:15"), at("15:30"))
+        spot = {s.day: tuple(Bar(start, 100, 102, 98, 101) for start in s.starts())
+                for s in (previous, session)}
+        data = Dataset("synthetic", {}, (previous, session), spot, (), {}, {},
+                       {"calendar_coverage": [str(previous_day), str(D)]}, ())
+        live = IntradayScreen(data, D, include_patterns=True)
+        rows = [bar.as_ta() for bar in spot[D]]
+
+        early = live.update(at("10:15") - datetime.timedelta(seconds=1), rows)["structure"]
+        self.assertEqual(early["15"]["closed_at"], at("10:00").isoformat())
+        self.assertEqual(early["60"]["closed_at"], at("15:15", previous_day).isoformat())
+        on_close = live.update(at("10:15"), rows)["structure"]
+        self.assertEqual([on_close[m]["closed_at"] for m in ("15", "60")], [at("10:15").isoformat()] * 2)
+        final = live.update(session.closes, rows)["structure"]
+        self.assertEqual(final["15"]["closed_at"], at("15:30").isoformat())
+        self.assertEqual(final["60"]["closed_at"], at("15:15").isoformat())
+        self.assertEqual(final, session_screen(data, D, include_patterns=True)["structure"])
 
 
 class Telegram(unittest.TestCase):

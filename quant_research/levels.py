@@ -91,7 +91,7 @@ class Frames:
         self.windows = {n: deque(maxlen=5) for n in (5, 15, 60)}
         self.raw = deque(maxlen=12)
 
-    def update(self, bar):
+    def update(self, bar, *, observe_frame=None):
         if self.raw and self.raw[-1].end != bar.start:
             self.raw.clear()
             for window in self.windows.values():
@@ -105,6 +105,8 @@ class Frames:
             group = list(self.raw)[-count:]
             frame = Bar(group[0].start, group[0].o, max(b.h for b in group),
                         min(b.l for b in group), bar.c, timedelta(minutes=n))
+            if observe_frame is not None and n != 5:
+                observe_frame(n, frame)
             window.append(frame)
             for pivot in TA.swings([b.as_ta() for b in window]):
                 side = "resistance" if pivot["kind"] == "H" else "support"

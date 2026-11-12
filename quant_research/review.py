@@ -9,6 +9,7 @@ import sys
 from .data import OPTION_EVIDENCE_BLOCKERS, local_spot_paths, read_dataset
 from .legacy import N, ROOT
 from .levels import ZoneRules
+from .market_structure import structure_lines
 from .models import Bar, STEP
 from .replay import SpotReplay, build_replay
 from .strategy import VARIANTS, SweepRules, filter_signal
@@ -70,7 +71,7 @@ def session_screen(data, day, *, include_patterns=False, plan_rules=None):
         raise ValueError("Cached spot evidence is incomplete for the review — " + ", ".join(sorted(blocks)))
     sweep = SCREEN_SWEEP_RULES
     frame, = build_replay(data, day, sweep, ZoneRules(), start=day, history_days=(day,),
-                          pattern_rules=PatternRules() if include_patterns else None)
+                          pattern_rules=PatternRules() if include_patterns else None, track_structure=True)
     screen = summarize_frame(frame, sweep, frame.candidates, frame.session.closes)
     screen["paper"] = paper_plan(screen, data.session_bars(frame.session), prior_range(data, day), plan_rules or PlanRules())
     return screen
@@ -153,6 +154,8 @@ def summarize_frame(frame, sweep, candidates, through, pools=None):
             "rejections": dict(Counter(row.reason for row in frame.rejected))}
     if frame.patterns is not None:
         result["patterns"] = frame.patterns
+    if frame.structure is not None:
+        result["structure"] = frame.structure
     if pools is None and frame.pools:          # a replay with history: the last state of each pool
         last = {}
         for _, pool in frame.pools:
@@ -183,7 +186,7 @@ class IntradayScreen:
         if blockers:
             raise ValueError("Research data quality check failed — " + ", ".join(sorted(blockers)))
         self.sweep = SCREEN_SWEEP_RULES
-        replay = SpotReplay(data, self.sweep, ZoneRules())
+        replay = SpotReplay(data, self.sweep, ZoneRules(), track_structure=True)
         for past in prior:
             replay.advance(data, past)
         replay.pattern_rules = PatternRules() if include_patterns else None
@@ -263,6 +266,8 @@ def report(data, day, *, include_patterns=False, plan_rules=None):
     lines.extend(("", "Quant Research | completed spot replay",
                   f"{screen['candidates']} sweep candidates · {len(screen['confirmations'])} confirmations"))
     lines.extend(f"- {variant}  {count} passed" for variant, count in screen["counts"].items())
+    if screen.get("structure"):
+        lines.extend(("", *structure_lines(screen["structure"])))
     if rejected:
         lines.extend(("", "Confirmation rejections"))
         lines.extend(f"- {reason.replace('_', ' ')}  {count}" for reason, count in sorted(rejected.items()))

@@ -6,6 +6,7 @@ from statistics import mean
 
 from .execution import Portfolio, simulate
 from .levels import Frames, ZoneBook, extremes, level
+from .market_structure import MarketStructure
 from .strategy import Decision, Sweeps, as_pool, filter_signal, zone_pool
 from .liquidity_patterns import LiquidityPatterns
 
@@ -22,6 +23,7 @@ class ReplayDay:
     signals: tuple
     rejected: tuple
     patterns: dict | None = None
+    structure: dict | None = None
 
 
 def period_keys(day):
@@ -33,7 +35,8 @@ def period_keys(day):
 class SpotReplay:
     """Shared historical context for replay and the current live session."""
 
-    def __init__(self, dataset, sweep_rules, zone_rules, *, boundary_pools=False, pattern_rules=None):
+    def __init__(self, dataset, sweep_rules, zone_rules, *, boundary_pools=False, pattern_rules=None,
+                 track_structure=False):
         self.sweep_rules = sweep_rules
         self.zone_rules = zone_rules
         self.boundary_pools = boundary_pools
@@ -43,6 +46,10 @@ class SpotReplay:
         coverage = dataset.provenance.get("calendar_coverage")
         self.calendar_start = coverage[0] if coverage else None
         self.ranges = deque(maxlen=14)
+        self.structure = {15: MarketStructure(), 60: MarketStructure()} if track_structure else {}
+
+    def observe_structure(self, minutes, bar):
+        self.structure[minutes].observe(bar)
 
     def period_levels(self, periods, current, prior, kind, opens):
         groups = periods.get(prior, ())
@@ -61,6 +68,8 @@ class SpotReplay:
             self.months[month].append(None)
             self.previous = None
             self.ranges.clear()
+            if self.structure:
+                self.structure = {15: MarketStructure(), 60: MarketStructure()}
             return None
         current = self.begin(session, keep_history)
         for bar in dataset.session_bars(session):
@@ -76,6 +85,7 @@ class OpenSession:
         self.week, self.month = period_keys(session.day)
         self.atr = mean(replay.ranges) if replay.ranges else 1
         self.frames = Frames(session)
+        self.observe_structure = replay.observe_structure if replay.structure else None
         self.sweeps = Sweeps(replay.sweep_rules)
         self.patterns = LiquidityPatterns(session, replay.pattern_rules) if replay.pattern_rules is not None else None
         self.book = replay.previous[1] if replay.previous is not None else ZoneBook(replay.zone_rules)
@@ -143,7 +153,7 @@ class OpenSession:
                        and e.zone.distance(signal.candidate.pool.price) <= replay.sweep_rules.near for e in book.events)
             if flip:
                 sweeps.signals[-1] = replace(signal, role_flip=True)
-        for item in self.frames.update(bar):
+        for item in self.frames.update(bar, observe_frame=self.observe_structure):
             self.levels.append(item)
             book.add(item, self.atr)
             if item.timeframe == "5m":
@@ -157,7 +167,9 @@ class OpenSession:
                          tuple(sweeps.pool_history) if history else (), tuple(book.events) if history else (),
                          tuple(sweeps.candidates) if history else len(sweeps.candidates),
                          tuple(sweeps.signals), tuple(sweeps.rejections),
-                         self.patterns.snapshot() if self.patterns is not None else None)
+                         self.patterns.snapshot() if self.patterns is not None else None,
+                         {str(n): state.snapshot() for n, state in self.replay.structure.items()}
+                         if self.replay.structure else None)
 
     def finish(self):
         self.sweeps.end_session(self.session.closes)
@@ -176,8 +188,9 @@ class OpenSession:
 
 
 def build_replay(dataset, end, sweep_rules, zone_rules, *, boundary_pools=False, history_days=(), start=None,
-                 pattern_rules=None):
-    replay = SpotReplay(dataset, sweep_rules, zone_rules, boundary_pools=boundary_pools, pattern_rules=pattern_rules)
+                 pattern_rules=None, track_structure=False):
+    replay = SpotReplay(dataset, sweep_rules, zone_rules, boundary_pools=boundary_pools,
+                        pattern_rules=pattern_rules, track_structure=track_structure)
     for session in dataset.sessions:
         if session.day > end:
             break
