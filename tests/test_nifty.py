@@ -2123,6 +2123,32 @@ class LiquiditySessionRetest(unittest.TestCase):
 
 
 class QuantMarketStructure(unittest.TestCase):
+    def test_historical_chart_levels_use_closed_swings_from_the_preceding_60_days(self):
+        from quant_research.data import Dataset
+        from quant_research.levels import historical_level_rows
+        from quant_research.models import Bar, Session
+
+        day = datetime.date(2026, 11, 12)
+        dates = [datetime.date(2026, 9, 1), datetime.date(2026, 11, 9), datetime.date(2026, 11, 11), day]
+        sessions = tuple(Session(d, at("09:15", d), at("15:30", d)) for d in dates)
+        extremes = [(115, 85), (120, 80), (102, 98), (113, 87)]
+        spot = {s.day: tuple(Bar(start, 100, high if i == 26 else 102, low if i == 45 else 98, 100)
+                            for i, start in enumerate(s.starts()))
+                for s, (high, low) in zip(sessions, extremes)}
+        data = Dataset("synthetic", {}, sessions, spot, (), {}, {}, {}, ())
+        rows = historical_level_rows(data, day, ())
+        self.assertEqual([(r["price"], r["side"], r["label"]) for r in rows],
+                         [(80, "support", "45m / 1H"), (120, "resistance", "45m / 1H")])
+        self.assertTrue(all(r["known_at"][:10] < str(day) for r in rows))
+        self.assertEqual([r["price"] for r in historical_level_rows(data, day, (120,))], [80])
+        sd = load("trader-liquidity", "sweepday")
+        observation = {"session": str(day), "research": {"reference_levels": rows},
+                       "close": 200, "day_hl": (195, 205)}
+        with mock.patch.object(sd.TV, "LAYOUT", sd.TV.CLAUDE_LAYOUT):
+            shapes = sd.TV.research_shapes(observation, "levels")
+        self.assertEqual([(s["point"]["price"], s["text"]) for s in shapes],
+                         [(80, "45m / 1H"), (120, "45m / 1H")])
+
     def test_chart_marks_completed_week_and_month_levels_midweek(self):
         from dataclasses import replace
         from quant_research.data import Dataset
@@ -2145,7 +2171,8 @@ class QuantMarketStructure(unittest.TestCase):
                        {"calendar_coverage": ["2026-10-01", str(day)]}, ())
         screen = IntradayScreen(data, day, interval=1).update(at("09:15", day), [])
         expected = {"PWH": 230, "PWL": 180, "PMH": 130, "PML": 80}
-        self.assertEqual({row["type"]: row["price"] for row in screen["reference_levels"]}, expected)
+        self.assertEqual({row["type"]: row["price"] for row in screen["reference_levels"]
+                          if row["type"] in expected}, expected)
         sd = load("trader-liquidity", "sweepday")
         observation = {"session": str(day), "research": screen, "close": 330, "day_hl": (325, 335)}
         with mock.patch.object(sd.TV, "LAYOUT", sd.TV.CLAUDE_LAYOUT):
@@ -2155,7 +2182,8 @@ class QuantMarketStructure(unittest.TestCase):
 
         partial = replace(data, spot={d: rows for d, rows in spot.items() if d != datetime.date(2026, 11, 6)})
         screen = IntradayScreen(partial, day, interval=1).update(at("09:15", day), [])
-        self.assertEqual({row["type"]: row["price"] for row in screen["reference_levels"]},
+        self.assertEqual({row["type"]: row["price"] for row in screen["reference_levels"]
+                          if row["type"] in expected},
                          {"PMH": 130, "PML": 80})
 
     def test_one_minute_live_pass_dispatches_each_fresh_close_after_a_delay(self):

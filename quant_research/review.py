@@ -8,7 +8,7 @@ import sys
 
 from .data import OPTION_EVIDENCE_BLOCKERS, local_spot_paths, read_dataset
 from .legacy import N, ROOT
-from .levels import ZoneRules
+from .levels import ZoneRules, historical_level_rows
 from .market_structure import structure_lines
 from .models import Bar, MINUTE, STEP, timestamp
 from .replay import SpotReplay, build_replay
@@ -84,6 +84,9 @@ def session_screen(data, day, *, include_patterns=False, plan_rules=None):
     frame, = build_replay(data, day, sweep, ZoneRules(), start=day, history_days=(day,),
                           pattern_rules=PatternRules() if include_patterns else None, track_structure=True)
     screen = summarize_frame(frame, sweep, frame.candidates, frame.session.closes)
+    historical = historical_level_rows(data, day, (level.price for level in frame.reference_levels))
+    if historical:
+        screen.setdefault("reference_levels", []).extend(historical)
     screen["paper"] = paper_plan(screen, data.session_bars(frame.session), prior_range(data, day), plan_rules or PlanRules())
     return screen
 
@@ -212,6 +215,7 @@ class IntradayScreen:
             replay.advance(data, past)
         replay.pattern_rules = PatternRules() if include_patterns else None
         self.current = replay.begin(session)
+        self.historical = historical_level_rows(data, day, (level.price for level in self.current.reference_levels))
         self.closed = False
         self.plan_rules = plan_rules or PlanRules()
         self.day_range = prior_range(data, day)
@@ -235,6 +239,8 @@ class IntradayScreen:
         through = bars[-1].end if bars else session.opens
         screen = summarize_frame(frame, self.sweep, self.current.sweeps.candidates, through,
                                  self.current.sweeps.pools.values())
+        if self.historical:
+            screen.setdefault("reference_levels", []).extend(self.historical)
         screen["through"] = through
         screen["complete"] = self.closed
         screen["paper"] = paper_plan(screen, bars, self.day_range, self.plan_rules)

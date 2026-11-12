@@ -102,8 +102,9 @@ def pool_lines(o, pools, recent_used=4, keep_major=False):
     lo, hi = o.get("day_hl") or (o["close"], o["close"])
     pad = max(30.0, 0.5 * (hi - lo))
     major = lambda p: p["type"] in POOL_NAMES
+    reference = lambda p: major(p) or p["type"] == "historical_swing"
     used = [p for p in pools if p["status"] == "consumed"]
-    resting = [p for p in pools if p["status"] != "consumed" and (major(p) or lo - pad <= p["price"] <= hi + pad)]
+    resting = [p for p in pools if p["status"] != "consumed" and (reference(p) or lo - pad <= p["price"] <= hi + pad)]
     shown = resting + [p for p in used if major(p)] + ([p for p in used if not major(p)][-recent_used:] if recent_used else [])
     shapes = []
     for p in [p for p in shown if p["status"] == "consumed"]:
@@ -117,9 +118,10 @@ def pool_lines(o, pools, recent_used=4, keep_major=False):
     tagged = None
     for p in sorted((p for p in shown if p["status"] != "consumed"), key=lambda p: p["price"]):
         high = p["side"] == "resistance"
-        crowded = (tagged is not None and not major(p) and not major(tagged) and tagged["side"] == p["side"]
+        crowded = (tagged is not None and not reference(p) and not reference(tagged) and tagged["side"] == p["side"]
                    and p["price"] - tagged["price"] < near)
-        shapes.append(level_line(max(stamp_ts(p["created_at"]), day_open), None, p["price"], POOL_NAMES.get(p["type"], ""),
+        label = p.get("label") or POOL_NAMES.get(p["type"], "")
+        shapes.append(level_line(max(stamp_ts(p["created_at"]), day_open), None, p["price"], label,
                                  RED if high else GREEN, 2 if major(p) else 1, SOLID if major(p) else DOTTED, high,
                                  ray=True, tag=not crowded))
         if not crowded:

@@ -83,6 +83,65 @@ def extremes(source, bars, known):
             level(source + "L", "support", frame, low.l, low.start, known))
 
 
+def aggregate_bars(group, minutes):
+    return Bar(group[0].start, group[0].o, max(b.h for b in group),
+               min(b.l for b in group), group[-1].c, timedelta(minutes=minutes))
+
+
+def historical_swings(data, sessions):
+    """Use full session-anchored candles and stop pivot confirmation across missing sessions."""
+    candidates = []
+    for minutes in (45, 60):
+        runs = [[]]
+        for session in sessions:
+            if not data.complete(session):
+                if runs[-1]:
+                    runs.append([])
+                continue
+            bars = data.session_bars(session)
+            count = minutes // session.interval
+            runs[-1].extend(aggregate_bars(bars[i:i + count], minutes)
+                            for i in range(0, len(bars) - count + 1, count))
+        for run in runs:
+            for pivot in TA.swings([b.as_ta() for b in run]):
+                side = "resistance" if pivot["kind"] == "H" else "support"
+                candidates.append(level("swing", side, f"{minutes}m", pivot["price"],
+                                        pivot["t"], run[pivot["known"]].end))
+    return candidates
+
+
+def historical_level_rows(data, day, reference_prices):
+    """Nearest chart references on either side of the prior session's close."""
+    start = day - timedelta(days=60)
+    prior = [s for s in data.sessions if start <= s.day < day]
+    if not prior or not data.complete(prior[-1]):
+        return []
+    recent = data.session_bars(prior[-1])
+    close = recent[-1].c
+    daily = (max(b.h for b in recent), min(b.l for b in recent))
+    anchors = (*reference_prices, *daily)
+    gap = 2 * ZoneRules().width
+    clusters = []
+    for swing in sorted(historical_swings(data, prior), key=lambda s: s.price):
+        if any(abs(swing.price - price) <= gap for price in anchors):
+            continue
+        if not clusters or swing.price - clusters[-1][0].price > gap:
+            clusters.append([])
+        clusters[-1].append(swing)
+    supports, resistances = [], []
+    for cluster in clusters:
+        swing = max(cluster, key=lambda s: (s.timeframe == "60m", s.known_at))
+        frames = {s.timeframe for s in cluster}
+        side = "support" if swing.price <= close else "resistance"
+        rows = supports if side == "support" else resistances
+        rows.append({"type": "historical_swing", "side": side, "price": swing.price,
+                     "label": " / ".join(label for frame, label in (("45m", "45m"), ("60m", "1H")) if frame in frames),
+                     "created_at": swing.created_at.isoformat(),
+                     "known_at": max(s.known_at for s in cluster).isoformat(),
+                     "status": "reference", "consumed_at": None})
+    return [row for rows in (supports, resistances) for row in sorted(rows, key=lambda r: abs(r["price"] - close))[:2]]
+
+
 class Frames:
     """Only contiguous, session-anchored full buckets and 2+2 pivots enter the stream."""
 
@@ -103,8 +162,7 @@ class Frames:
             if elapsed % count or len(self.raw) < count:
                 continue
             group = list(self.raw)[-count:]
-            frame = Bar(group[0].start, group[0].o, max(b.h for b in group),
-                        min(b.l for b in group), bar.c, timedelta(minutes=n))
+            frame = aggregate_bars(group, n)
             if observe_frame is not None and n != self.session.interval:
                 observe_frame(n, frame)
             window.append(frame)
