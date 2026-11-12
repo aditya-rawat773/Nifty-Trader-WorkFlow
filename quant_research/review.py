@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from .data import OPTION_EVIDENCE_BLOCKERS, local_spot_paths, read_dataset
+from .daily_liquidity import add_daily_liquidity, daily_pool_candidates
 from .legacy import N, ROOT
 from .levels import ZoneRules, historical_level_rows
 from .market_structure import structure_lines
@@ -85,9 +86,10 @@ def session_screen(data, day, *, include_patterns=False, plan_rules=None):
                           pattern_rules=PatternRules() if include_patterns else None, track_structure=True)
     screen = summarize_frame(frame, sweep, frame.candidates, frame.session.closes)
     historical = historical_level_rows(data, day, (level.price for level in frame.reference_levels))
-    if historical:
-        screen.setdefault("reference_levels", []).extend(historical)
-    screen["paper"] = paper_plan(screen, data.session_bars(frame.session), prior_range(data, day), plan_rules or PlanRules())
+    daily, prior_close = daily_pool_candidates(data, day, sweep.penetration)
+    bars = data.session_bars(frame.session)
+    add_daily_liquidity(screen, historical, daily, prior_close, bars, sweep.penetration)
+    screen["paper"] = paper_plan(screen, bars, prior_range(data, day), plan_rules or PlanRules())
     return screen
 
 
@@ -216,6 +218,7 @@ class IntradayScreen:
         replay.pattern_rules = PatternRules() if include_patterns else None
         self.current = replay.begin(session)
         self.historical = historical_level_rows(data, day, (level.price for level in self.current.reference_levels))
+        self.daily_pools, self.prior_close = daily_pool_candidates(data, day, self.sweep.penetration)
         self.closed = False
         self.plan_rules = plan_rules or PlanRules()
         self.day_range = prior_range(data, day)
@@ -239,8 +242,7 @@ class IntradayScreen:
         through = bars[-1].end if bars else session.opens
         screen = summarize_frame(frame, self.sweep, self.current.sweeps.candidates, through,
                                  self.current.sweeps.pools.values())
-        if self.historical:
-            screen.setdefault("reference_levels", []).extend(self.historical)
+        add_daily_liquidity(screen, self.historical, self.daily_pools, self.prior_close, bars, self.sweep.penetration)
         screen["through"] = through
         screen["complete"] = self.closed
         screen["paper"] = paper_plan(screen, bars, self.day_range, self.plan_rules)
@@ -296,6 +298,11 @@ def report(data, day, *, include_patterns=False, plan_rules=None):
     lines.extend(f"- {variant}  {count} passed" for variant, count in screen["counts"].items())
     if screen.get("structure"):
         lines.extend(("", *structure_lines(screen["structure"])))
+    if "daily_liquidity_pools" in screen:
+        daily = Counter(p["side"] for p in screen["daily_liquidity_pools"])
+        lines.extend(("", f"Untaken daily pools · {daily['resistance']} buy-side · {daily['support']} sell-side"))
+        lines.extend(f"- {p['label']}  {p['price']:,.2f}  from {p['created_at'][:10]}"
+                     for p in screen.get("reference_levels", ()) if p["type"] == "daily_swing")
     if rejected:
         lines.extend(("", "Confirmation rejections"))
         lines.extend(f"- {reason.replace('_', ' ')}  {count}" for reason, count in sorted(rejected.items()))

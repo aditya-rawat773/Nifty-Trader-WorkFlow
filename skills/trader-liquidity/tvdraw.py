@@ -101,7 +101,7 @@ def pool_lines(o, pools, recent_used=4, keep_major=False):
     day_open = ts(o["session"], "09:15")
     lo, hi = o.get("day_hl") or (o["close"], o["close"])
     pad = max(30.0, 0.5 * (hi - lo))
-    major = lambda p: p["type"] in POOL_NAMES
+    major = lambda p: p["type"] in POOL_NAMES or p["type"] == "daily_swing"
     reference = lambda p: major(p) or p["type"] == "historical_swing"
     used = [p for p in pools if p["status"] == "consumed"]
     resting = [p for p in pools if p["status"] != "consumed" and (reference(p) or lo - pad <= p["price"] <= hi + pad)]

@@ -2123,6 +2123,41 @@ class LiquiditySessionRetest(unittest.TestCase):
 
 
 class QuantMarketStructure(unittest.TestCase):
+    def test_daily_pools_are_rechecked_on_each_closed_minute(self):
+        from dataclasses import replace
+        from quant_research.data import Dataset
+        from quant_research.models import Bar, MINUTE, Session
+        from quant_research.review import IntradayScreen
+
+        day = datetime.date(2026, 11, 12)
+        dates = [datetime.date(2026, 10, d) for d in (22, 23, 26, 27, 28)] + [
+            datetime.date(2026, 11, 11), day,
+        ]
+        sessions = tuple(Session(d, at("09:15", d), at("15:30", d)) for d in dates)
+        extremes = [(110, 90), (130, 95), (112, 80), (132, 92), (120, 97), (115, 94)]
+        spot = {s.day: tuple(Bar(start, 100, high, low, 100) for start in s.starts())
+                for s, (high, low) in zip(sessions, extremes)}
+        data = Dataset("synthetic", {}, sessions, spot, (), {}, {},
+                       {"calendar_coverage": [str(dates[0]), str(day)]}, ())
+        live = IntradayScreen(data, day, interval=1)
+        opened = live.update(at("09:15", day), [])
+        self.assertEqual({p["price"] for p in opened["daily_liquidity_pools"]}, {80, 132})
+        daily = {p["price"]: p for p in opened["reference_levels"] if p["type"] == "daily_swing"}
+        self.assertEqual({p: row["label"] for p, row in daily.items()}, {80: "Daily SSL", 132: "Daily BSL"})
+        self.assertEqual(daily[132]["known_at"], at("15:30", dates[4]).isoformat())
+
+        rows = [Bar(at("09:15", day) + i * MINUTE, 100, high, low, 100, MINUTE).as_ta()
+                for i, (high, low) in enumerate(((132.9, 96), (133, 95), (110, 79)))]
+        for hhmm, expected in (("09:16", {80, 132}), ("09:17", {80}), ("09:18", set())):
+            screen = live.update(at(hhmm, day), rows)
+            self.assertEqual({p["price"] for p in screen["daily_liquidity_pools"]}, expected)
+            self.assertEqual({p["price"] for p in screen.get("reference_levels", ())
+                              if p["type"] == "daily_swing"}, expected)
+
+        partial = replace(data, spot={d: rows for d, rows in spot.items() if d != dates[4]})
+        screen = IntradayScreen(partial, day, interval=1).update(at("09:15", day), [])
+        self.assertEqual(screen["daily_liquidity_pools"], [])
+
     def test_historical_chart_levels_use_closed_swings_from_the_preceding_60_days(self):
         from quant_research.data import Dataset
         from quant_research.levels import historical_level_rows
