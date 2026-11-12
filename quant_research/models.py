@@ -5,6 +5,7 @@ from math import isfinite
 from zoneinfo import ZoneInfo
 
 STEP = timedelta(minutes=5)
+MINUTE = timedelta(minutes=1)
 IST = ZoneInfo("Asia/Kolkata")
 
 
@@ -40,18 +41,24 @@ class Session:
     day: date
     opens: datetime
     closes: datetime
+    step: timedelta = STEP
 
     def __post_init__(self):
         if (self.opens.date() != self.day or self.closes.date() != self.day
-                or self.closes <= self.opens or (self.closes - self.opens) % STEP):
-            raise ValueError(f"Invalid five-minute session for {self.day}")
+                or self.step not in (MINUTE, STEP) or self.closes <= self.opens
+                or (self.closes - self.opens) % self.step):
+            raise ValueError(f"Invalid spot session for {self.day}")
+
+    @property
+    def interval(self):
+        return self.step // MINUTE
 
     @property
     def flat(self):
-        return min(self.closes - STEP, datetime.combine(self.day, time(15, 15)))
+        return min(self.closes - self.step, datetime.combine(self.day, time(15, 15)))
 
     def starts(self):
-        return tuple(self.opens + i * STEP for i in range((self.closes - self.opens) // STEP))
+        return tuple(self.opens + i * self.step for i in range((self.closes - self.opens) // self.step))
 
 
 @dataclass(frozen=True)

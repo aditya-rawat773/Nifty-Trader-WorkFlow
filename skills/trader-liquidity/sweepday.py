@@ -31,6 +31,7 @@ LABEL = "com.dayt.trader-sweepday"
 PLIST = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % LABEL)
 PYTHON = "/opt/homebrew/bin/python3"
 STEP = datetime.timedelta(minutes=5)
+QUANT_INTERVAL = 1
 
 
 def log(msg):
@@ -147,12 +148,13 @@ def research_eod(d, day, include_patterns=True):
 class LiveResearch:
     """Maintain the enabled Quant Research screen from completed spot bars."""
 
-    def __init__(self, *, include_patterns=False, plan_rules=None):
+    def __init__(self, *, include_patterns=False, plan_rules=None, interval=None):
         self.tracker = None
         self.screen = None
         self.error = None
         self.include_patterns = include_patterns
         self.plan_rules = plan_rules
+        self.interval = interval
 
     def update(self, data):
         if self.screen and self.screen["complete"]:
@@ -163,7 +165,7 @@ class LiveResearch:
                 day = data["day"]
                 rules = self.plan_rules or review.PlanRules.from_config(N.config())
                 self.tracker = review.IntradayScreen(review.local_dataset(), day, include_patterns=self.include_patterns,
-                                                     plan_rules=rules)
+                                                     plan_rules=rules, interval=self.interval)
             screen = self.tracker.update(data["now"], data["today"])
             self.screen = {**screen, "caption": review.screen_caption(screen)}
             self.error = None
@@ -179,6 +181,7 @@ def research_messages(screen):
     through = screen["through"]
     stamp = through.isoformat()
     session = through.strftime("%d %b %Y")
+    interval = screen.get("interval", 5)
     structure = research_review().structure_lines(screen["structure"]) if screen.get("structure") else ()
     for plan in screen.get("pending", ()):
         if plan["sweep_known_at"] != stamp:
@@ -191,7 +194,7 @@ def research_messages(screen):
         validity = (f"Valid · {first_close:%H:%M}–{deadline:%H:%M} IST" if through < first_close
                     else f"Valid through · {deadline:%H:%M} IST")
         text = "\n".join((
-            f"NIFTY 50 · {session} · {through:%H:%M} IST · 5-minute spot",
+            f"NIFTY 50 · {session} · {through:%H:%M} IST · {interval}-minute spot",
             "",
             f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}",
             f"Invalidation · {'Low below' if long else 'High above'} {N.num(plan['invalidation'])}",
@@ -208,7 +211,7 @@ def research_messages(screen):
         title = f"Trade {signal['trade_number']} · QUANT CONFIRMED · {'LONG' if long else 'SHORT'} ({side})"
         opened = N.now_ist(signal["sweep_known_at"])
         text = "\n".join((
-            f"NIFTY 50 · {session} · {through:%H:%M} IST · 5-minute spot",
+            f"NIFTY 50 · {session} · {through:%H:%M} IST · {interval}-minute spot",
             "",
             f"Confirming close · {N.num(signal['price'])}",
             f"Trigger · Close {'above' if long else 'below'} {N.num(signal['trigger'])}",
@@ -257,20 +260,22 @@ def paper_messages(screen):
     through = screen["through"]
     stamp = through.isoformat()
     r = paper["rules"]
-    head = f"NIFTY 50 · {through:%d %b %Y} · {through:%H:%M} IST · 5-minute spot"
+    interval = screen.get("interval", 5)
+    step = datetime.timedelta(minutes=interval)
+    head = f"NIFTY 50 · {through:%d %b %Y} · {through:%H:%M} IST · {interval}-minute spot"
     for t in paper["trades"]:
         n, side = t["number"], t["side"]
         if t["confirmed_at"] == stamp:
             yield (f"Paper {n} · BUY {side} NOW · 1:{r['target_r']:g}", "\n".join((
                 head, "",
-                "Enter at market (the next 5-minute open)",
+                f"Enter at market (the next {interval}-minute open)",
                 f"Stop · {N.num(t['stop'])} NIFTY ({t['risk']:.1f} pts)",
                 f"Target · {N.num(t['target'])} NIFTY ({r['target_r']:g}R)",
                 f"Signal · {' / '.join(t['families'])} · pool {' / '.join(N.num(p) for p in t['pools'])}",
                 f"Today · trade {n} of {r['max_trades']} · day {paper['day_r']:+.2f}R",
                 "Levels use the confirmation close until the next candle opens. Spot plan; no option order.")),
                 "confirmed", side)
-        if t["entry_final"] and N.now_ist(t["entry_at"]) + STEP == through:
+        if t["entry_final"] and N.now_ist(t["entry_at"]) + step == through:
             yield (f"Paper {n} · ENTERED {side} at {N.num(t['entry'])}",
                    f"{head}\nStop · {N.num(t['stop'])} ({t['risk']:.1f} pts)\nTarget · {N.num(t['target'])}", "closed", side)
         if t["exit_at"] == stamp:
@@ -281,7 +286,7 @@ def paper_messages(screen):
         why = PAPER_SKIPS[k["reason"]].format(**r)
         if k["confirmed_at"] == stamp and not k["entry_final"]:
             yield (f"Paper · SKIP {k['side']} signal", f"{head}\n{' / '.join(k['families'])}: {why}.", "closed", k["side"])
-        elif k.get("planned_at_confirmation") and N.now_ist(k["confirmed_at"]) + STEP == through:
+        elif k.get("planned_at_confirmation") and N.now_ist(k["confirmed_at"]) + step == through:
             yield (f"Paper · CANCEL {k['side']} at the open", f"{head}\n{' / '.join(k['families'])}: {why}.", "closed", k["side"])
 
 
@@ -289,12 +294,14 @@ def pattern_messages(screen, structure=()):
     """Experimental families remain distinct from the registered LS signals."""
     stamp = screen["through"].isoformat()
     patterns = screen.get("patterns", {})
+    interval = screen.get("interval", 5)
+    head = f"NIFTY spot · {screen['through']:%d %b %H:%M} IST · {interval}-minute spot"
     for plan in patterns.get("pending", ()):
         if plan["opened_at"] == stamp:
             long = plan["side"] == "CE"
             context = structure if plan["family"] == "LP-PULLBACK" else ()
             yield (f"EXPERIMENTAL {plan['family']} WATCH ({plan['side']})",
-                   "\n".join((f"NIFTY spot · {screen['through']:%d %b %H:%M} IST",
+                   "\n".join((head,
                               f"Pool · {N.num(plan['pool'])}",
                               f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}",
                               f"Invalidation · {N.num(plan['invalidation'])}",
@@ -303,14 +310,26 @@ def pattern_messages(screen, structure=()):
                    "planning", plan["side"])
     for signal in patterns.get("confirmations", ()):
         if signal["confirmed_at"] == stamp:
+            if interval == 1 and signal["family"] == "LP-BREAKOUT":
+                yield (f"EXPERIMENTAL LP-BREAKOUT WATCH ({signal['side']})",
+                       f"{head}\nPool · {N.num(signal['pool'])}\n"
+                       f"Acceptance close · {N.num(signal['price'])}\nAwaiting a retest and confirming close.",
+                       "planning", signal["side"])
+                continue
             context = structure if signal["family"] == "LP-PULLBACK" else ()
             yield (f"EXPERIMENTAL {signal['family']} CONFIRMED ({signal['side']})",
-                   "\n".join((f"NIFTY spot · {screen['through']:%d %b %H:%M} IST",
+                   "\n".join((head,
                               f"Pool · {N.num(signal['pool'])}",
                               f"Confirming close · {N.num(signal['price'])}",
                               f"Structure stop reference · {N.num(signal['stop'])}",
                               *context, "Research observation; no option fill.")),
                    "confirmed", signal["side"])
+    if interval == 1:
+        for failed in patterns.get("failed_breakouts", ()):
+            if failed["at"] == stamp:
+                yield (f"EXPERIMENTAL LP-BREAKOUT FAILED ({failed['side']})",
+                       f"{head}\nPrice closed back through {N.num(failed['pool'])}. "
+                       "Reversal requires an opposite retest and confirming close.", "closed", failed["side"])
 
 
 def notify_research(cfg, screen, now, *, chart_drawn=False):
@@ -553,11 +572,23 @@ def draw_quant(o):
 
 
 def quant_pass(data, tracker, cfg, tv_ok):
+    if tracker.interval == QUANT_INTERVAL:
+        through = tracker.screen["through"] if tracker.screen else datetime.datetime.min
+        cutoff = data["now"] - datetime.timedelta(minutes=2)
+        for i, bar in enumerate(data["today"][:-1]):
+            at = bar["t"] + datetime.timedelta(minutes=QUANT_INTERVAL)
+            if at > through and at >= cutoff:
+                recent = tracker.update(dict(data, now=at, today=data["today"][:i + 1]))
+                if recent is None:
+                    raise N.NiftyError(tracker.error or "Quant Research screen unavailable")
+                notify_research(cfg, recent, data["now"])
     screen = tracker.update(data)
     if screen is None:
         raise N.NiftyError(tracker.error or "Quant Research screen unavailable")
     o = quant_read(data, screen)
     N.write_json("quant-research.json", o)
+    if screen.get("interval") == QUANT_INTERVAL and screen["complete"]:
+        N.write_json(research_review().minute_cache(data["day"]), data["today"])
     drawn = draw_quant(o) if tv_ok else None
     notify_research(cfg, screen, N.now_ist(), chart_drawn=bool(drawn and drawn.get("drawn")))
     return o
@@ -575,7 +606,10 @@ def quant_end_of_day(cfg, o, day, *, picture=True):
         try:
             out = N.path("charts/quant-research-%s.png" % day.strftime("%Y%m%d"))
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            pic = TV.snapshot(day, out)
+            if screen.get("interval") == QUANT_INTERVAL:
+                pic = TV.snapshot(day, out, through="15:29")
+            else:
+                pic = TV.snapshot(day, out)
             lines += ["", "picture: %s" % pic]
         except (N.NiftyError, OSError) as e:
             log("Quant Research snapshot unavailable: %s" % e)
@@ -598,9 +632,10 @@ def _day(a):
     until = min(N.parse_hhmm(a.until), N.CLOSE)
     once = Once(cfg)
     last_bar, preopen_drawn, last_o = None, False, None
-    live_research = LiveResearch(include_patterns=getattr(a, "liquidity_patterns", True))
-    log("Quant Research only; watching until %s IST" % until.strftime("%H:%M"))
+    live_research = LiveResearch(include_patterns=getattr(a, "liquidity_patterns", True), interval=QUANT_INTERVAL)
+    log("Quant Research one-minute spot; watching until %s IST" % until.strftime("%H:%M"))
     while True:
+        poll_started = time.monotonic()
         now = N.now_ist()
         if now.time() >= until:
             break
@@ -618,14 +653,14 @@ def _day(a):
                 once.good("tv", tvw)
             else:
                 once.bad("tv", "Quant Research: TradingView", tvw)
-            opened = now >= datetime.datetime.combine(now.date(), N.OPEN) + STEP
+            opened = now >= datetime.datetime.combine(now.date(), N.OPEN) + datetime.timedelta(minutes=QUANT_INTERVAL)
             if not opened:
                 if not preopen_drawn:
-                    data = L.load(now, True)
+                    data = L.load(now, True, interval=QUANT_INTERVAL)
                     last_o = quant_pass(data, live_research, cfg, tv_ok)
                     preopen_drawn = True
             else:
-                data = L.load(now, True)
+                data = L.load(now, True, interval=QUANT_INTERVAL)
                 if data["today"] and data["today"][-1]["t"] != last_bar:
                     last_o = quant_pass(data, live_research, cfg, tv_ok)
                     last_bar = data["today"][-1]["t"]
@@ -633,9 +668,9 @@ def _day(a):
             once.good("error")
         except Exception as e:
             once.bad("error", "Quant Research: a pass failed", "%s: %s" % (type(e).__name__, e))
-        time.sleep(a.every)
+        time.sleep(max(0, a.every - (time.monotonic() - poll_started)))
     try:
-        data = L.load(N.now_ist(), True)
+        data = L.load(N.now_ist(), True, interval=QUANT_INTERVAL)
         last_o = quant_pass(data, live_research, cfg, tv_state()[0])
         quant_end_of_day(cfg, last_o, now.date())
     except Exception as e:

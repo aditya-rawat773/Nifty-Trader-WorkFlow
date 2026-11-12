@@ -78,11 +78,12 @@ class LiquidityPatterns:
     def __init__(self, session, rules=PatternRules()):
         self.session, self.rules = session, rules
         self.cutoff = min(session.closes, datetime.combine(session.day, time(15, 0)))
-        self.first = max(session.opens + STEP, datetime.combine(session.day, time(9, 30)))
+        self.first = max(session.opens + session.step, datetime.combine(session.day, time(9, 30)))
         self.episodes, self.signals, self.decisions = {}, [], []
         self.last = None
 
     def deadline(self, at, bars):
+        # The existing rule windows are measured in five-minute units, even on a finer feed.
         return min(at + bars * STEP, self.cutoff)
 
     def close_family(self, e, family, at, reason):
@@ -216,8 +217,9 @@ class LiquidityPatterns:
             e.closed = True
 
     def update(self, bar, pools, zones):
-        if bar.duration != STEP or bar.start not in self.session.starts():
-            raise ValueError("Pattern bar is outside the five-minute session grid")
+        if (bar.duration != self.session.step or not self.session.opens <= bar.start < self.session.closes
+                or (bar.start - self.session.opens) % self.session.step):
+            raise ValueError("Pattern bar is outside the session candle grid")
         if self.last is not None and bar.start != self.last:
             raise ValueError("Pattern bars must be contiguous and strictly increasing")
         if self.last is None and bar.start != self.session.opens:
@@ -252,6 +254,13 @@ class LiquidityPatterns:
                                     "opened_at": anchor.end.isoformat(),
                                     "deadline": self.deadline(anchor.end, self.rules.confirmation_bars).isoformat(),
                                     "trigger": trigger(anchor, direction), "invalidation": adverse(anchor, direction)})
-        return {"version": VERSION, "rules": asdict(self.rules), "episodes": len(self.episodes),
-                "counts": {f: sum(s["family"] == f for s in self.signals) for f in FAMILIES},
-                "confirmations": list(self.signals), "pending": pending, "closed": list(self.decisions)}
+        result = {"version": VERSION, "rules": asdict(self.rules), "episodes": len(self.episodes),
+                  "counts": {f: sum(s["family"] == f for s in self.signals) for f in FAMILIES},
+                  "confirmations": list(self.signals), "pending": pending, "closed": list(self.decisions)}
+        if self.session.interval == 1:
+            failed = []
+            for signal in self.signals:
+                if signal["family"] == "LP-BREAKOUT" and (failure := self.episodes[signal["pool_id"]].failure):
+                    failed.append({"at": failure.end.isoformat(), "pool": signal["pool"], "side": signal["side"]})
+            result["failed_breakouts"] = failed
+        return result

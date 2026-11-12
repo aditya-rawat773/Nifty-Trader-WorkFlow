@@ -135,18 +135,19 @@ class Sweeps:
             self.pending.clear()
             return
         confirmed = []
+        limit = self.rules.confirmation_bars * STEP
         for key, candidate in tuple(self.pending.items()):
-            elapsed = (bar.start - candidate.sweep.start) // STEP
+            elapsed = bar.start - candidate.sweep.start
             bullish = candidate.side == "CE"
             invalid = bar.l < candidate.sweep.l if bullish else bar.h > candidate.sweep.h
             confirms = bar.c > candidate.sweep.h if bullish else bar.c < candidate.sweep.l
-            if elapsed > self.rules.confirmation_bars:
+            if elapsed > limit:
                 self.reject(candidate, bar.end, "confirmation_expired")
             elif invalid:
                 self.reject(candidate, bar.end, "sweep_extreme_invalidated")
             elif confirms:
                 confirmed.append(candidate)
-            elif elapsed == self.rules.confirmation_bars:
+            elif elapsed == limit:
                 self.reject(candidate, bar.end, "confirmation_expired")
             else:
                 continue

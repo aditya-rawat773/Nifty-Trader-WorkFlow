@@ -152,13 +152,14 @@ def trade_lines(o, review):
     return shapes
 
 
-def position_box(t, upto):
+def position_box(t, upto, bar_seconds=300):
     """A paper trade as TradingView's long / short position box (entry, stop, target), from its entry to its exit, or
     to the latest candle while it runs. No label."""
     start = stamp_ts(t["entry_at"])
-    end = stamp_ts(t["exit_at"]) if t.get("exit_at") else max(upto, start + 300)
+    end = stamp_ts(t["exit_at"]) if t.get("exit_at") else max(upto, start + bar_seconds)
     return {"shape": "short_position" if t["side"] == "PE" else "long_position",
-            "point": {"time": start, "price": t["entry"]}, "point2": {"time": max(end, start + 600), "price": t["entry"]},
+            "point": {"time": start, "price": t["entry"]},
+            "point2": {"time": max(end, start + 2 * bar_seconds), "price": t["entry"]},
             "overrides": {"profitLevel": round(abs(t["target"] - t["entry"]) / TICK),
                           "stopLevel": round(abs(t["entry"] - t["stop"]) / TICK), "showPriceLabels": False}}
 
@@ -191,10 +192,11 @@ def research_shapes(o, mode=None):
         shapes.append(watch_box(stamp_ts(plan["opened_at"]), stamp_ts(plan["deadline"]),
                                 plan["trigger"], plan["invalidation"], text, short))
     shapes.extend(pool_lines(o, review.get("pools") or ()))
-    upto = stamp_ts(o["last_bar"]) + 300 if o.get("last_bar") else ts(o["session"], "15:15")
+    bar_seconds = review.get("interval", 5) * 60
+    upto = stamp_ts(o["last_bar"]) + bar_seconds if o.get("last_bar") else ts(o["session"], "15:15")
     for trade in (review.get("paper") or {}).get("trades", ()):
         if trade.get("entry_at"):
-            shapes.append(position_box(trade, upto))
+            shapes.append(position_box(trade, upto, bar_seconds))
     return shapes
 
 

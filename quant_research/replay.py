@@ -85,10 +85,14 @@ class OpenSession:
         self.week, self.month = period_keys(session.day)
         self.atr = mean(replay.ranges) if replay.ranges else 1
         self.frames = Frames(session)
+        self.setup_timeframe = f"{session.interval}m"
         self.observe_structure = replay.observe_structure if replay.structure else None
         self.sweeps = Sweeps(replay.sweep_rules)
         self.patterns = LiquidityPatterns(session, replay.pattern_rules) if replay.pattern_rules is not None else None
         self.book = replay.previous[1] if replay.previous is not None else ZoneBook(replay.zone_rules)
+        if replay.previous is not None and replay.previous[0][0].duration != session.step:
+            self.book.current = {key: zone for key, zone in self.book.current.items()
+                                 if zone.timeframe not in ("1m", "5m")}
         self.book.keep_history = keep_history
         self.book.history.clear()
         self.book.events.clear()
@@ -97,7 +101,7 @@ class OpenSession:
         self.book.expire(session.opens)
         self.bars = []
         self.levels = []
-        self.recent_moves = deque(maxlen=12)
+        self.recent_moves = deque(maxlen=60 // session.interval)
         if replay.previous is not None:
             prior = replay.previous[0]
             self.levels.extend(extremes("PD", prior, prior[-1].end))
@@ -112,7 +116,7 @@ class OpenSession:
             for offset in range(-2, 3):
                 price = (center + offset) * round_step
                 self.levels.append(level("round", "support" if price <= close else "resistance",
-                                         "5m", price, session.opens, session.opens))
+                                         self.setup_timeframe, price, session.opens, session.opens))
         for item in self.levels:
             self.book.add(replace(item, known_at=session.opens), self.atr)
             if item.source in ("PDH", "PDL"):
@@ -156,7 +160,7 @@ class OpenSession:
         for item in self.frames.update(bar, observe_frame=self.observe_structure):
             self.levels.append(item)
             book.add(item, self.atr)
-            if item.timeframe == "5m":
+            if item.timeframe == self.setup_timeframe:
                 sweeps.add(as_pool(item, self.session.closes))
         self.recent_moves.append(bar.h - bar.l)
 

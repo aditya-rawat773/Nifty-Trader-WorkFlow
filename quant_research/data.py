@@ -48,7 +48,9 @@ class Dataset:
         return tuple(bar for bar in self.spot.get(session.day, ()) if session.opens <= bar.start < session.closes)
 
     def complete(self, session):
-        return tuple(bar.start for bar in self.session_bars(session)) == session.starts()
+        bars = self.session_bars(session)
+        return (tuple(bar.start for bar in bars) == session.starts()
+                and all(bar.duration == session.step for bar in bars))
 
     def report(self, start, end, execution):
         expected = [s for s in self.sessions if start <= s.day <= end]

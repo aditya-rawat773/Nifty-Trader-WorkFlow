@@ -65,7 +65,7 @@ def cached_history():
     return {d: v for d, v in sorted(by.items()) if len(v) >= 60}
 
 
-def load(now, live, hist=None):
+def load(now, live, hist=None, *, interval=5):
     """Prior sessions, today's completed bars, and a Dhan client (None when offline).
     hist: the history already in hand (a replay passes it to skip re-reading the cache every bar)."""
     day = now.date()
@@ -79,14 +79,15 @@ def load(now, live, hist=None):
         offline = str(e)
         hist = hist if hist is not None else cached_history()
     allb = []
-    if day in hist:                                   # a cached session: replay it without Dhan
+    if interval == 5 and day in hist:                 # the history cache contains five-minute bars
         allb = hist[day]
     elif N.trading_day(day)[0] and now.time() >= N.OPEN:
         if dh is None:
             raise LiquidityError("%s is not in the cached history (last %s) and Dhan is unavailable: %s" % (
                 day, max(hist), offline))
-        allb = [b for b in N.index_bars(dh, day, day, 5) if N.OPEN <= b["t"].time() < N.CLOSE]
-    today = [b for b in allb if b["t"] + STEP <= now]
+        allb = [b for b in N.index_bars(dh, day, day, interval) if N.OPEN <= b["t"].time() < N.CLOSE]
+    step = datetime.timedelta(minutes=interval)
+    today = [b for b in allb if b["t"] + step <= now]
     if not today and not N.trading_day(day)[0]:      # a weekend or holiday: map the next session
         day = N.next_trading_day(day)
     prior = {d: v for d, v in hist.items() if d < day}

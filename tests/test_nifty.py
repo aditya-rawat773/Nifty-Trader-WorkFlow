@@ -1720,9 +1720,10 @@ class Liquidity(unittest.TestCase):
                 mock.patch.object(sd.L, "read", side_effect=AssertionError("legacy rule engine called")) as legacy, \
                 mock.patch.object(sd.ST, "Stages") as stages, \
                 mock.patch.object(sd, "notify_stage_alerts") as stage_alerts, \
-                mock.patch.object(sd, "draw_quant") as draw, mock.patch.object(sd.time, "sleep") as sleep:
+                mock.patch.object(sd, "draw_quant") as draw, mock.patch.object(sd.time, "sleep") as sleep, \
+                mock.patch.object(sd.time, "monotonic", side_effect=[100, 104, 160]):
             self.assertEqual(sd._day(mock.Mock(until="15:30", every=60)), 0)
-            sleep.assert_called_once_with(60)
+            sleep.assert_called_once_with(56)
             self.assertIs(draw.call_args_list[0].args[0]["research"], intraday)
             self.assertIs(recap.call_args.args[1]["research"], final)
             self.assertEqual(research_alert.call_count, 2)
@@ -1790,11 +1791,12 @@ class Liquidity(unittest.TestCase):
                 mock.patch.object(review.N, "load_ledger", side_effect=AssertionError("paper ledger called")), \
                 mock.patch.object(review.Path, "read_text", side_effect=AssertionError("paper recap read")), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
-            self.assertEqual(sd.main(["research-review", "--day", D.isoformat()]), 0)
+            self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--interval", "5"]), 0)
             session_screen.assert_called_once_with(data, D, include_patterns=True, plan_rules=mock.ANY)
-            self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--ls-only"]), 0)
+            self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--interval", "5", "--ls-only"]), 0)
             self.assertEqual(session_screen.call_args, mock.call(data, D, include_patterns=False, plan_rules=mock.ANY))
-            self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--liquidity-patterns"]), 0)
+            self.assertEqual(sd.main(["research-review", "--day", D.isoformat(), "--interval", "5",
+                                      "--liquidity-patterns"]), 0)
             self.assertEqual(session_screen.call_args, mock.call(data, D, include_patterns=True, plan_rules=mock.ANY))
         self.assertIn("NIFTY Quant Research review", output.getvalue())
         self.assertIn("LS-001  1 passed", output.getvalue())
@@ -1842,11 +1844,11 @@ class Liquidity(unittest.TestCase):
         review.screen_caption.return_value = "Quant and experimental liquidity"
         review.IntradayScreen.return_value.update.return_value = {"complete": False}
         with mock.patch.object(sd, "research_review", return_value=review):
-            tracker = sd.LiveResearch(include_patterns=True)
+            tracker = sd.LiveResearch(include_patterns=True, interval=1)
             result = tracker.update({"day": D, "now": at("10:00"), "today": []})
         self.assertEqual(result["caption"], "Quant and experimental liquidity")
         review.IntradayScreen.assert_called_once_with(review.local_dataset.return_value, D, include_patterns=True,
-                                                      plan_rules=review.PlanRules.from_config.return_value)
+                                                      plan_rules=review.PlanRules.from_config.return_value, interval=1)
         with mock.patch.object(sd, "run", return_value=0) as run:
             self.assertEqual(sd.main(["run", "--liquidity-patterns"]), 0)
         self.assertTrue(run.call_args.args[0].liquidity_patterns)
@@ -2121,6 +2123,88 @@ class LiquiditySessionRetest(unittest.TestCase):
 
 
 class QuantMarketStructure(unittest.TestCase):
+    def test_one_minute_live_pass_dispatches_each_fresh_close_after_a_delay(self):
+        sd = load("trader-liquidity", "sweepday")
+        now = at("10:03") + datetime.timedelta(seconds=30)
+        rows = bars([100, 101, 102], start="10:00", step=1)
+        data = {"day": D, "now": now, "today": rows, "prior": {}}
+        earlier = {"through": at("10:02"), "interval": 1, "complete": False}
+        latest = dict(earlier, through=at("10:03"))
+        tracker = mock.Mock(interval=1, screen={"through": at("10:00")})
+        tracker.update.side_effect = [earlier, latest]
+        with mock.patch.object(sd, "notify_research") as alerts, mock.patch.object(sd.N, "write_json"), \
+                mock.patch.object(sd.N, "now_ist", return_value=now):
+            sd.quant_pass(data, tracker, CFG, tv_ok=False)
+        self.assertEqual(tracker.update.call_args_list, [
+            mock.call(dict(data, now=at("10:02"), today=rows[:2])), mock.call(data),
+        ])
+        self.assertEqual([call.args[1]["through"] for call in alerts.call_args_list],
+                         [at("10:02"), at("10:03")])
+
+    def test_one_minute_breakout_needs_a_confirmed_retest_for_the_paper_plan(self):
+        from quant_research.levels import level
+        from quant_research.liquidity_patterns import LiquidityPatterns
+        from quant_research.models import Bar, MINUTE, Session
+        from quant_research.paper_plan import plan
+        from quant_research.strategy import as_pool
+
+        sd = load("trader-liquidity", "sweepday")
+        session = Session(D, at("09:30"), at("10:30"), MINUTE)
+        pool = as_pool(level("swing", "resistance", "1m", 100, at("09:28"), at("09:29")), session.closes)
+        scenarios = {
+            "LP-PULLBACK": [(104, 100, 103), (109, 102, 108)],
+            "LP-REVERSAL": [(104, 97, 97.5), (101, 96, 97), (99, 93, 95)],
+        }
+        for family, tail in scenarios.items():
+            with self.subTest(family=family):
+                engine = LiquidityPatterns(session)
+                prices = [(105, 99, 104), (107, 103, 106), *tail]
+                rows = []
+                for i, (high, low, close) in enumerate(prices):
+                    bar = Bar(session.opens + i * MINUTE, close, high, low, close, MINUTE)
+                    rows.append(bar)
+                    engine.update(bar, (pool,), ())
+                    screen = {"through": bar.end, "interval": 1, "confirmations": [],
+                              "patterns": engine.snapshot()}
+                    if i == 1:
+                        [message] = sd.research_messages(screen)
+                        self.assertIn("LP-BREAKOUT WATCH", message[0])
+                        self.assertEqual(plan(screen, rows, None)["trades"], [])
+                    if i == 2 and family == "LP-REVERSAL":
+                        [message] = sd.research_messages(screen)
+                        self.assertIn("LP-BREAKOUT FAILED", message[0])
+                        self.assertEqual(plan(screen, rows, None)["trades"], [])
+                [trade] = plan(screen, rows, None)["trades"]
+                self.assertEqual(trade["families"], [family])
+                self.assertEqual(trade["entry_at"], rows[-1].end.isoformat())
+
+    def test_one_minute_screen_builds_pools_and_matches_the_completed_review(self):
+        from quant_research.data import Dataset
+        from quant_research.models import Bar, MINUTE, Session
+        from quant_research.review import IntradayScreen, session_screen, with_session_bars
+
+        day_before = D - datetime.timedelta(days=1)
+        previous = Session(day_before, at("09:15", day_before), at("15:30", day_before))
+        session = Session(D, at("09:15"), at("15:30"))
+        prior = tuple(Bar(start, 100, 102, 98, 101) for start in previous.starts())
+        data = Dataset("synthetic", {}, (previous, session), {day_before: prior}, (), {}, {},
+                       {"calendar_coverage": [str(day_before), str(D)]}, ())
+        live = IntradayScreen(data, D, include_patterns=True, interval=1)
+        rows = [{"t": session.opens + i * MINUTE, "o": 101, "h": 110 if i == 2 else 102, "l": 100, "c": 101}
+                for i in range(375)]
+        before = live.update(at("09:20") - datetime.timedelta(seconds=1), rows)
+        self.assertEqual(before["through"], at("09:19"))
+        self.assertFalse(any(p["price"] == 110 for p in before["pools"]))
+        after = live.update(at("09:20"), rows)
+        self.assertTrue(any(p["price"] == 110 for p in after["pools"]))
+        context = live.update(at("10:15"), rows)["structure"]
+        self.assertEqual([context[m]["closed_at"] for m in ("15", "60")], [at("10:15").isoformat()] * 2)
+        final = live.update(session.closes, rows)
+        self.assertTrue(final.pop("complete"))
+        self.assertEqual(final.pop("through"), at("15:30"))
+        replay = with_session_bars(data, session, rows, step=MINUTE)
+        self.assertEqual(final, session_screen(replay, D, include_patterns=True))
+
     def test_wick_sweeps_continuations_and_protected_swing_shifts(self):
         from quant_research.market_structure import MarketStructure
         from quant_research.models import Bar

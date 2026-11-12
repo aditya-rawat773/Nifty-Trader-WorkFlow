@@ -57,7 +57,8 @@ def signal_groups(screen):
     """Execution-equivalent confirmations: same close, side and stop are one entry (as the session retest groups them)."""
     groups = {}
     rows = [("LS-SWEEP", s, f"LS/{s['trade_number']}") for s in screen.get("confirmations", ())]
-    rows += [(s["family"], s, s["pattern_id"]) for s in (screen.get("patterns") or {}).get("confirmations", ())]
+    rows += [(s["family"], s, s["pattern_id"]) for s in (screen.get("patterns") or {}).get("confirmations", ())
+             if screen.get("interval") != 1 or s["family"] != "LP-BREAKOUT"]
     for family, s, ident in rows:
         key = (s["confirmed_at"], s["side"], s["stop"])
         g = groups.setdefault(key, {"confirmed_at": key[0], "side": key[1], "stop": key[2], "price": s["price"],

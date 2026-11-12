@@ -88,8 +88,8 @@ class Frames:
 
     def __init__(self, session):
         self.session = session
-        self.windows = {n: deque(maxlen=5) for n in (5, 15, 60)}
-        self.raw = deque(maxlen=12)
+        self.windows = {n: deque(maxlen=5) for n in (session.interval, 15, 60)}
+        self.raw = deque(maxlen=60 // session.interval)
 
     def update(self, bar, *, observe_frame=None):
         if self.raw and self.raw[-1].end != bar.start:
@@ -97,15 +97,15 @@ class Frames:
             for window in self.windows.values():
                 window.clear()
         self.raw.append(bar)
-        elapsed = (bar.end - self.session.opens) // STEP
+        elapsed = (bar.end - self.session.opens) // self.session.step
         for n, window in self.windows.items():
-            count = n // 5
+            count = n // self.session.interval
             if elapsed % count or len(self.raw) < count:
                 continue
             group = list(self.raw)[-count:]
             frame = Bar(group[0].start, group[0].o, max(b.h for b in group),
                         min(b.l for b in group), bar.c, timedelta(minutes=n))
-            if observe_frame is not None and n != 5:
+            if observe_frame is not None and n != self.session.interval:
                 observe_frame(n, frame)
             window.append(frame)
             for pivot in TA.swings([b.as_ta() for b in window]):
@@ -150,7 +150,7 @@ class ZoneBook:
 
     def expire(self, at):
         for z in tuple(self.current.values()):
-            age_limit = self.rules.intraday_age_days if z.timeframe == "5m" else self.rules.max_age_days
+            age_limit = self.rules.intraday_age_days if z.timeframe in ("1m", "5m") else self.rules.max_age_days
             if z.status != "expired" and at - z.created_at >= timedelta(days=age_limit):
                 self.put(replace(z, status="expired"), at)
 
