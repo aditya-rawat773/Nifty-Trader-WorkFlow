@@ -85,6 +85,10 @@ try {
           if (id) {
             state.ids.push(id);
             saveState(state);
+            // "front": a shape whose label must stay readable is put above the candles (drawings start below them).
+            if (s.front) {
+              await C.evaluate(`(function(){var c=${API}; if (typeof c.bringToFront === 'function') c.bringToFront([${JSON.stringify(id)}]);})()`);
+            }
             say({ created: id, shape: s.shape });
           } else {
             say({ failed: s.shape });

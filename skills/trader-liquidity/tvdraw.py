@@ -69,28 +69,36 @@ def watch_box(start, end, trigger, invalidation, text, short):
 
 
 # ------------------------------------------------------------------ the Quant research chart (clean)
-# By default only the levels the strategy watches: PDH / PDL solid and always there (grey once taken), today's resting
-# swings dotted, each labelled at the right edge; a swing that has been taken leaves the chart. No boxes, arrows,
-# results or P&L. config "quant_chart": "boxes" adds a faint amber watch box where a trade may come, TradingView's
-# long / short position box once it does, and the latest few taken swings as grey stubs.
+# By default only the levels the strategy watches: PDH / PDL solid, named and always there (grey once taken), today's
+# resting swings dotted with their price on the axis; a swing that has been taken leaves the chart. Levels are rays,
+# so names and prices stay at the right edge of the screen at any time of day. The one level a paper
+# trade is being taken from is highlighted (thick amber, with the plan in its label) until that trade is over. No
+# boxes, arrows, results or P&L. config "quant_chart": "boxes" instead adds a faint amber watch box where a trade may
+# come, TradingView's long / short position box once it does, and the latest few taken swings as grey stubs.
 
 SHORT = {"LS-SWEEP": "LS", "LP-BREAKOUT": "BO", "LP-PULLBACK": "PB", "LP-SWEPT-PULLBACK": "SP", "LP-REVERSAL": "RV"}
 POOL_NAMES = {"PDH": "PDH", "PDL": "PDL"}
 SOLID, DOTTED = 0, 1                              # TradingView line styles
 
 
-def level_line(start, end, price, text, color, width, style, above):
+def level_line(start, end, price, text, color, width, style, above, ray=False, tag=True):
+    """A level from `start`: to `end`, or with `ray` on to the right edge of the chart, where TradingView keeps the
+    label (and, with `tag`, the price on the axis) in view however the chart is scrolled."""
+    over = {"linecolor": color, "textcolor": color, "linewidth": width, "linestyle": style, "showLabel": bool(text),
+            "fontsize": 10, "horzLabelsAlign": "right", "vertLabelsAlign": "bottom" if above else "top"}
+    if ray:
+        return {"shape": "horizontal_ray", "point": {"time": start, "price": price}, "text": text,
+                "overrides": {**over, "showPrice": bool(tag)}}
     return {"shape": "trend_line", "point": {"time": start, "price": price}, "point2": {"time": end, "price": price},
-            "text": text, "overrides": {"linecolor": color, "textcolor": color, "linewidth": width, "linestyle": style,
-                                        "showLabel": bool(text), "fontsize": 10, "horzLabelsAlign": "right",
-                                        "vertLabelsAlign": "bottom" if above else "top"}}
+            "text": text, "overrides": over}
 
 
 def pool_lines(o, pools, recent_used=4, keep_major=False):
-    """Resting pools near the day's range run to 15:25 with the label at the right edge. PDH/PDL solid, swings dotted.
-    Taken levels are grey: the latest `recent_used` taken swings stop, unlabelled, at the candle that took them; a
-    taken PDH/PDL does the same, or with `keep_major` stays for the whole day with its label."""
-    day_open, day_end = ts(o["session"], "09:15"), ts(o["session"], "15:25")
+    """Resting pools near the day's range are rays to the right edge: PDH/PDL solid and named, swings dotted with only
+    their price on the axis (swings closer than a label's height share one price tag). Taken levels are grey: the
+    latest `recent_used` taken swings stop at the candle that took them; a taken PDH/PDL does the same, or with
+    `keep_major` stays for the whole day with its name."""
+    day_open = ts(o["session"], "09:15")
     lo, hi = o.get("day_hl") or (o["close"], o["close"])
     pad = max(30.0, 0.5 * (hi - lo))
     major = lambda p: p["type"] in ("PDH", "PDL")
@@ -101,25 +109,46 @@ def pool_lines(o, pools, recent_used=4, keep_major=False):
     for p in [p for p in shown if p["status"] == "consumed"]:
         start, high = max(stamp_ts(p["created_at"]), day_open), p["side"] == "resistance"
         if keep_major and major(p):
-            shapes.append(level_line(start, day_end, p["price"], "%s %s" % (p["type"], N.num(p["price"])), GREY,
-                                     1, SOLID, high))
+            shapes.append(level_line(start, None, p["price"], p["type"], GREY, 1, SOLID, high, ray=True))
         else:
             shapes.append(level_line(start, max(stamp_ts(p["consumed_at"]), start + 300), p["price"], "", GREY,
                                      1, SOLID if major(p) else DOTTED, high))
-    near = max(8.0, 0.025 * (hi - lo))           # labels closer than this would overlap: one label for the group
-    labelled = []
+    near = max(8.0, 0.025 * (hi - lo))           # price tags closer than this would overlap: one tag for the group
+    tagged = None
     for p in sorted((p for p in shown if p["status"] != "consumed"), key=lambda p: p["price"]):
         high = p["side"] == "resistance"
-        name = POOL_NAMES.get(p["type"]) or ("Swing H" if high else "Swing L")
-        line = level_line(max(stamp_ts(p["created_at"]), day_open), day_end, p["price"], "%s %s" % (name, N.num(p["price"])),
-                          RED if high else GREEN, 2 if major(p) else 1, SOLID if major(p) else DOTTED, high)
-        prev = labelled[-1] if labelled else None
-        if prev and prev[0]["side"] == p["side"] and p["price"] - prev[0]["price"] < near and not major(p) and not major(prev[0]):
-            prev[1]["text"] += " · %s" % N.num(p["price"])
-            line["text"], line["overrides"]["showLabel"] = "", False
-        else:
-            labelled.append((p, line))
-        shapes.append(line)
+        crowded = (tagged is not None and not major(p) and not major(tagged) and tagged["side"] == p["side"]
+                   and p["price"] - tagged["price"] < near)
+        shapes.append(level_line(max(stamp_ts(p["created_at"]), day_open), None, p["price"], POOL_NAMES.get(p["type"], ""),
+                                 RED if high else GREEN, 2 if major(p) else 1, SOLID if major(p) else DOTTED, high,
+                                 ray=True, tag=not crowded))
+        if not crowded:
+            tagged = p
+    return shapes
+
+
+def trade_lines(o, review):
+    """The level a running paper trade comes from, highlighted: a thick amber ray to the right edge whose label carries
+    the plan ("BUY PE · SL 25,324.05 · T 25,258.68", then "PE running · ..." once entered). Only while the trade waits
+    for its entry or is open: a finished trade leaves nothing. A trade on several pools labels the first only."""
+    day_open = ts(o["session"], "09:15")
+    pools = {p["price"]: p for p in review.get("pools") or ()}
+    shapes = []
+    for t in (review.get("paper") or {}).get("trades", ()):
+        if t.get("status") not in ("awaiting_entry", "open"):
+            continue
+        short = t["side"] == "PE"
+        what = "BUY %s" % t["side"] if t["status"] == "awaiting_entry" else "%s running" % t["side"]
+        plan = "%s · SL %s · T %s" % (what, N.num(t["stop"]), N.num(t["target"]))
+        for n, price in enumerate(sorted(set(t.get("pools") or ()), reverse=not short)):
+            pool = pools.get(price)
+            start = max(stamp_ts(pool["created_at"]), day_open) if pool else stamp_ts(t["confirmed_at"]) - 1800
+            name = POOL_NAMES.get(pool["type"]) if pool else None
+            text = "" if n else (("%s · " % name if name else "") + plan)
+            line = level_line(max(start, day_open), None, price, text, AMBER, 3, SOLID, short, ray=True)
+            line["overrides"]["bold"] = True
+            line["front"] = True                                            # above the candles: the plan stays readable
+            shapes.append(line)
     return shapes
 
 
@@ -135,13 +164,17 @@ def position_box(t, upto):
 
 
 def research_shapes(o, mode=None):
-    """The Quant research chart. `mode` (config "quant_chart"): "levels" (the default) draws the levels only;
-    "boxes" adds open watch boxes, paper trades' position boxes and the latest taken swings."""
+    """The Quant research chart. `mode` (config "quant_chart"): "levels" (the default) draws the levels and highlights
+    the one a running paper trade comes from; "boxes" draws open watch boxes, paper trades' position boxes and the
+    latest taken swings instead of the highlight."""
     review = o.get("research")
     if not review or LAYOUT != CLAUDE_LAYOUT:
         return []
     if (mode or N.config().get("quant_chart", "levels")) != "boxes":
-        return pool_lines(o, review.get("pools") or (), recent_used=0, keep_major=True)
+        live = trade_lines(o, review)
+        taken = {s["point"]["price"] for s in live}                        # the highlight replaces the plain level
+        return [s for s in pool_lines(o, review.get("pools") or (), recent_used=0, keep_major=True)
+                if s["point"]["price"] not in taken] + live
     shapes = []
     for setup in review.get("pending", ()):
         short = setup["side"] == "PE"

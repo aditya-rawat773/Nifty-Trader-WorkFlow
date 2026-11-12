@@ -56,19 +56,23 @@ class PoolsOnTheChart(unittest.TestCase):
              "research": {"caption": "Quant Research (spot only)", "confirmations": [], "pools": pools}}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(o, "boxes")
-        lines = {s["text"]: s for s in shapes if s["text"]}
-        self.assertTrue(all(s["shape"] == "trend_line" for s in shapes))    # no summary text
-        pdh = lines["PDH 25,131.85"]
-        self.assertEqual((pdh["point"]["time"], pdh["point2"]["time"]),
-                         (chart.ts("2026-11-09", "09:15"), chart.ts("2026-11-09", "15:25")))
+        at_price = {s["point"]["price"]: s for s in shapes}
+        pdh = at_price[25131.85]
+        self.assertEqual((pdh["shape"], pdh["text"], pdh["point"]["time"]),
+                         ("horizontal_ray", "PDH", chart.ts("2026-11-09", "09:15")))        # a ray: no end point
+        self.assertNotIn("point2", pdh)
         self.assertEqual((pdh["overrides"]["linecolor"], pdh["overrides"]["linewidth"], pdh["overrides"]["linestyle"],
-                          pdh["overrides"]["horzLabelsAlign"]), (chart.RED, 2, chart.SOLID, "right"))
-        swing = lines["Swing H 25,060.00"]
-        self.assertEqual((swing["point"]["time"], swing["overrides"]["linestyle"]), (chart.stamp_ts(at(9, 40)), chart.DOTTED))
-        self.assertIn("Swing L 25,010.00 · 25,014.00", lines)            # close levels share one label
+                          pdh["overrides"]["horzLabelsAlign"], pdh["overrides"]["showPrice"]),
+                         (chart.RED, 2, chart.SOLID, "right", True))
+        swing = at_price[25060.0]                                           # a swing: dotted, its price on the axis only
+        self.assertEqual((swing["shape"], swing["text"], swing["point"]["time"], swing["overrides"]["linestyle"],
+                          swing["overrides"]["showLabel"], swing["overrides"]["showPrice"]),
+                         ("horizontal_ray", "", chart.stamp_ts(at(9, 40)), chart.DOTTED, False, True))
+        self.assertEqual((at_price[25010.0]["overrides"]["showPrice"], at_price[25014.0]["overrides"]["showPrice"]),
+                         (True, False))                                     # 4 pts apart: one price tag
         grey = [s for s in shapes if s["overrides"]["linecolor"] == chart.GREY]
         self.assertEqual(len(grey), 1 + 4)                               # the PDL and the latest 4 taken swings
-        self.assertTrue(all(not s["text"] for s in grey))                # taken levels carry no label
+        self.assertTrue(all(s["shape"] == "trend_line" and not s["text"] for s in grey))   # stubs, no label
         pdl = next(s for s in grey if s["point"]["price"] == 24985.3)
         self.assertEqual((pdl["point2"]["time"], pdl["overrides"]["linestyle"]), (chart.stamp_ts(at(10, 5)), chart.SOLID))
         self.assertTrue(all(s["overrides"]["linestyle"] == chart.DOTTED for s in grey if s is not pdl))
@@ -95,7 +99,7 @@ class CleanChart(unittest.TestCase):
         skip = {"side": "PE", "families": ["LP-BREAKOUT"], "signal_ids": ["LP/9"], "confirmed_at": at(12, 0),
                 "reason": "position_open", "risk": 25.0}
         shapes = self.draw({"rules": {"max_trades": 3}, "trades": [trade], "skipped": [skip], "day_r": -1.0})
-        self.assertEqual(sorted({s["shape"] for s in shapes}), ["long_position", "trend_line"])
+        self.assertEqual(sorted({s["shape"] for s in shapes}), ["long_position", "trend_line"])   # taken PDL stub
         [box] = [s for s in shapes if s["shape"] == "long_position"]
         self.assertEqual((box["point"]["price"], box["overrides"]["profitLevel"], box["overrides"]["stopLevel"],
                           box["overrides"]["showPriceLabels"]), (25005.0, 600, 400, False))
@@ -125,7 +129,7 @@ class CleanChart(unittest.TestCase):
         paper = {"rules": {"max_trades": 3}, "trades": [trade], "skipped": [], "day_r": -1.0}
         with tempfile.TemporaryDirectory() as home, mock.patch.object(chart.N, "HOME", home):
             shapes = self.draw(paper, [watch], mode=None)                  # no config key: levels
-            self.assertEqual([s["shape"] for s in shapes], ["trend_line"])
+            self.assertEqual([(s["shape"], s["text"]) for s in shapes], [("horizontal_ray", "PDL")])
             chart.N.write_json("config.json", {"quant_chart": "boxes"})
             kinds = {s["shape"] for s in self.draw(paper, [watch], mode=None)}
             self.assertEqual(kinds, {"trend_line", "rectangle", "long_position"})
@@ -147,16 +151,48 @@ class LevelsOnly(unittest.TestCase):
                                        "trigger": 25140.0, "invalidation": 25160.0, "pool": 25150.0, "trade_number": 2}]}}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
             shapes = chart.research_shapes(o, "levels")
-        self.assertEqual(sorted(s["text"] for s in shapes),
-                         ["PDH 25,131.85", "PDL 24,985.30", "Swing H 25,060.00", "Swing L 25,010.00"])
-        self.assertTrue(all(s["shape"] == "trend_line" for s in shapes))
-        pdl = next(s for s in shapes if s["text"].startswith("PDL"))
-        day = (chart.ts("2026-11-09", "09:15"), chart.ts("2026-11-09", "15:25"))
-        self.assertEqual((pdl["point"]["time"], pdl["point2"]["time"]), day)
+        self.assertEqual(sorted((s["point"]["price"], s["text"]) for s in shapes),
+                         [(24985.3, "PDL"), (25010.0, ""), (25060.0, ""), (25131.85, "PDH")])
+        self.assertTrue(all(s["shape"] == "horizontal_ray" and s["overrides"]["showPrice"] for s in shapes))
+        pdl = next(s for s in shapes if s["text"] == "PDL")
+        self.assertEqual(pdl["point"]["time"], chart.ts("2026-11-09", "09:15"))
         self.assertEqual((pdl["overrides"]["linecolor"], pdl["overrides"]["linestyle"], pdl["overrides"]["showLabel"]),
                          (chart.GREY, chart.SOLID, True))
-        swing = next(s for s in shapes if s["text"].startswith("Swing L"))
+        swing = next(s for s in shapes if s["point"]["price"] == 25010.0)
         self.assertEqual((swing["overrides"]["linecolor"], swing["overrides"]["linestyle"]), (chart.GREEN, chart.DOTTED))
+
+    def test_the_level_of_a_running_trade_is_highlighted_until_the_trade_is_over(self):
+        pools = [pool("PDH", "resistance", 25131.85, at(14, 20, 8), at(15, 30, 8), "consumed", at(11, 0)),
+                 pool("swing", "support", 25010.0, at(9, 50), at(10, 5), "consumed", at(10, 40)),
+                 pool("swing", "resistance", 25060.0, at(9, 40), at(9, 55))]
+
+        def draw(*trades):
+            o = {"session": "2026-11-09", "close": 25050, "day_hl": (25000, 25140),
+                 "research": {"confirmations": [], "pools": pools,
+                              "paper": {"rules": {"max_trades": 3}, "trades": list(trades), "skipped": [], "day_r": 0.0}}}
+            with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
+                return chart.research_shapes(o, "levels")
+
+        def trade(side, level, status, **more):
+            return {"number": 1, "side": side, "families": ["LS-SWEEP"], "pools": [level], "confirmed_at": at(10, 45),
+                    "entry_at": at(10, 45), "entry": 25020.0, "stop": 24995.0, "risk": 25.0, "target": 25057.5,
+                    "status": status, "exit_at": None, **more}
+
+        [hot] = [s for s in draw(trade("CE", 25010.0, "awaiting_entry")) if s["overrides"]["linecolor"] == chart.AMBER]
+        self.assertEqual(hot["text"], "BUY CE · SL 24,995.00 · T 25,057.50")
+        self.assertEqual((hot["point"]["price"], hot["overrides"]["linewidth"], hot["overrides"]["linestyle"]),
+                         (25010.0, 3, chart.SOLID))
+        self.assertEqual((hot["shape"], hot["point"]["time"], hot["overrides"]["showPrice"], hot["front"]),
+                         ("horizontal_ray", chart.stamp_ts(at(9, 50)), True, True))
+        [hot] = [s for s in draw(trade("CE", 25010.0, "open")) if s["overrides"]["linecolor"] == chart.AMBER]
+        self.assertEqual(hot["text"], "CE running · SL 24,995.00 · T 25,057.50")
+        shapes = draw(trade("PE", 25131.85, "open"))                       # on the PDH: one line, not two
+        [pdh] = [s for s in shapes if s["point"]["price"] == 25131.85]
+        self.assertEqual((pdh["overrides"]["linecolor"], pdh["text"]),
+                         (chart.AMBER, "PDH · PE running · SL 24,995.00 · T 25,057.50"))
+        done = draw(trade("CE", 25010.0, "target", exit_at=at(11, 20)))
+        self.assertFalse([s for s in done if s["overrides"]["linecolor"] == chart.AMBER])
+        self.assertTrue(all(s["shape"] == "horizontal_ray" for s in shapes + done))
 
 
 if __name__ == "__main__":
