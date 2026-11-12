@@ -177,6 +177,13 @@ class LiveResearch:
             return None
 
 
+def level_text(row):
+    source = row.get("pool_type")
+    label = {"daily_swing": "Daily swing", "historical_swing": "45m / 1H"}.get(source, TV.POOL_NAMES.get(source))
+    price = N.num(row["pool"])
+    return f"{price} · {label}" if label else price
+
+
 def research_messages(screen):
     through = screen["through"]
     stamp = through.isoformat()
@@ -199,7 +206,7 @@ def research_messages(screen):
             f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}",
             f"Invalidation · {'Low below' if long else 'High above'} {N.num(plan['invalidation'])}",
             validity,
-            f"Swept level · {N.num(plan['pool'])}",
+            f"Swept level · {level_text(plan)}",
             *structure,
         ))
         yield title, text, "planning", side
@@ -216,6 +223,7 @@ def research_messages(screen):
             f"Confirming close · {N.num(signal['price'])}",
             f"Trigger · Close {'above' if long else 'below'} {N.num(signal['trigger'])}",
             f"Structure stop reference · {N.num(signal['stop'])}",
+            f"Swept level · {level_text(signal)}",
             f"Watch opened · {opened:%H:%M} IST",
             f"Variants · {' / '.join(signal['variants'])}",
             *structure,
@@ -302,7 +310,7 @@ def pattern_messages(screen, structure=()):
             context = structure if plan["family"] == "LP-PULLBACK" else ()
             yield (f"EXPERIMENTAL {plan['family']} WATCH ({plan['side']})",
                    "\n".join((head,
-                              f"Pool · {N.num(plan['pool'])}",
+                              f"Pool · {level_text(plan)}",
                               f"Trigger · Close {'above' if long else 'below'} {N.num(plan['trigger'])}",
                               f"Invalidation · {N.num(plan['invalidation'])}",
                               f"Deadline · {N.now_ist(plan['deadline']):%H:%M} IST",
@@ -312,14 +320,14 @@ def pattern_messages(screen, structure=()):
         if signal["confirmed_at"] == stamp:
             if interval == 1 and signal["family"] == "LP-BREAKOUT":
                 yield (f"EXPERIMENTAL LP-BREAKOUT WATCH ({signal['side']})",
-                       f"{head}\nPool · {N.num(signal['pool'])}\n"
+                       f"{head}\nPool · {level_text(signal)}\n"
                        f"Acceptance close · {N.num(signal['price'])}\nAwaiting a retest and confirming close.",
                        "planning", signal["side"])
                 continue
             context = structure if signal["family"] == "LP-PULLBACK" else ()
             yield (f"EXPERIMENTAL {signal['family']} CONFIRMED ({signal['side']})",
                    "\n".join((head,
-                              f"Pool · {N.num(signal['pool'])}",
+                              f"Pool · {level_text(signal)}",
                               f"Confirming close · {N.num(signal['price'])}",
                               f"Structure stop reference · {N.num(signal['stop'])}",
                               *context, "Research observation; no option fill.")),

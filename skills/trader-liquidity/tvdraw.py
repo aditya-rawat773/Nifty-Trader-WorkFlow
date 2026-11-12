@@ -173,7 +173,9 @@ def research_shapes(o, mode=None):
     review = o.get("research")
     if not review or LAYOUT != CLAUDE_LAYOUT:
         return []
-    pools = [*(review.get("pools") or ()), *(review.get("reference_levels") or ())]
+    pools = [p for p in (review.get("pools") or ())
+             if p["type"] not in ("PWH", "PWL", "PMH", "PML", "daily_swing", "historical_swing")]
+    pools.extend(review.get("reference_levels") or ())
     if (mode or N.config().get("quant_chart", "levels")) != "boxes":
         live = trade_lines(o, review)
         taken = {s["point"]["price"] for s in live}                        # the highlight replaces the plain level

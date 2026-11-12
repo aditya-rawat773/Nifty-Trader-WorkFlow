@@ -119,7 +119,8 @@ class LiquidityPatterns:
         space = opposing_space(zones, bar.c, side)
         record = {"pattern_id": f"{e.episode_id}/{family}", "episode_id": e.episode_id,
                   "family": family, "side": side, "pool_id": e.pool.pool_id,
-                  "pool": e.pool.price, "pool_side": e.pool.side, "pool_known_at": e.pool.known_at.isoformat(),
+                  "pool": e.pool.price, "pool_type": e.pool.pool_type,
+                  "pool_side": e.pool.side, "pool_known_at": e.pool.known_at.isoformat(),
                   "penetrated_at": e.penetration.end.isoformat(), "confirmed_at": bar.end.isoformat(),
                   "candle": bar.start.isoformat(), "price": bar.c,
                   "trigger": e.pool.price + direction * self.rules.break_buffer if family == "LP-BREAKOUT"
@@ -216,7 +217,7 @@ class LiquidityPatterns:
         if all(family in e.done for family in FAMILIES):
             e.closed = True
 
-    def update(self, bar, pools, zones):
+    def update(self, bar, pools, zones, *, origins=None):
         if (bar.duration != self.session.step or not self.session.opens <= bar.start < self.session.closes
                 or (bar.start - self.session.opens) % self.session.step):
             raise ValueError("Pattern bar is outside the session candle grid")
@@ -229,7 +230,7 @@ class LiquidityPatterns:
             self.finish(self.cutoff, "confirmation_window_ended")
             return
         pools, zones = tuple(pools), tuple(zones)
-        for pool in sorted(pools, key=lambda p: (p.pool_type == "swing", p.pool_id)):
+        for pool in sorted(pools if origins is None else origins, key=lambda p: (p.pool_type == "swing", p.pool_id)):
             if pool.pool_id not in self.episodes and eligible(pool, bar) and penetration(pool, bar) >= self.rules.penetration:
                 self.episodes[pool.pool_id] = Episode(pool, bar)
         for e in self.episodes.values():
@@ -251,6 +252,7 @@ class LiquidityPatterns:
                 if family not in e.done:
                     pending.append({"pattern_id": f"{e.episode_id}/{family}", "family": family,
                                     "side": "CE" if direction == 1 else "PE", "pool": e.pool.price,
+                                    "pool_type": e.pool.pool_type,
                                     "opened_at": anchor.end.isoformat(),
                                     "deadline": self.deadline(anchor.end, self.rules.confirmation_bars).isoformat(),
                                     "trigger": trigger(anchor, direction), "invalidation": adverse(anchor, direction)})

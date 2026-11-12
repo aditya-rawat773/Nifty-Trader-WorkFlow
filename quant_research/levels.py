@@ -134,9 +134,10 @@ def historical_level_rows(data, day, reference_prices):
         frames = {s.timeframe for s in cluster}
         side = "support" if swing.price <= close else "resistance"
         rows = supports if side == "support" else resistances
-        rows.append({"type": "historical_swing", "side": side, "price": swing.price,
+        rows.append({"type": "historical_swing", "side": side, "origin_side": swing.side, "price": swing.price,
                      "label": " / ".join(label for frame, label in (("45m", "45m"), ("60m", "1H")) if frame in frames),
                      "created_at": swing.created_at.isoformat(),
+                     "origin_known_at": swing.known_at.isoformat(),
                      "known_at": max(s.known_at for s in cluster).isoformat(),
                      "status": "reference", "consumed_at": None})
     return [row for rows in (supports, resistances) for row in sorted(rows, key=lambda r: abs(r["price"] - close))[:2]]

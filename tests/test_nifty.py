@@ -2123,6 +2123,41 @@ class LiquiditySessionRetest(unittest.TestCase):
 
 
 class QuantMarketStructure(unittest.TestCase):
+    def test_one_minute_sweeps_use_daily_pools_and_breakouts_use_major_levels(self):
+        from quant_research.data import Dataset
+        from quant_research.models import Bar, MINUTE, Session
+        from quant_research.review import IntradayScreen
+
+        day = datetime.date(2026, 11, 12)
+        dates = [datetime.date(2026, 11, d) for d in (4, 5, 6, 9, 11, 12)]
+        sessions = tuple(Session(d, at("09:15", d), at("15:30", d)) for d in dates)
+        extremes = [(110, 90), (132, 95), (112, 80), (120, 92), (115, 94)]
+        spot = {s.day: tuple(Bar(start, 100, high, low, 100) for start in s.starts())
+                for s, (high, low) in zip(sessions, extremes)}
+        data = Dataset("synthetic", {}, sessions, spot, (), {}, {},
+                       {"calendar_coverage": ["2026-11-04", str(day)]}, ())
+        live = IntradayScreen(data, day, interval=1, include_patterns=True)
+        prices = [(106 if i == 5 else 105, 97, 100) for i in range(15)]
+        prices.extend(((110, 101, 109), (111, 108, 110),
+                       (120, 109, 118), (121, 117, 119),
+                       (133.1, 120, 126), (130, 118, 119)))
+        rows = [Bar(at("09:15", day) + i * MINUTE, close, high, low, close, MINUTE).as_ta()
+                for i, (high, low, close) in enumerate(prices)]
+        minor = live.update(at("09:32", day), rows)
+        self.assertTrue(any(p["type"] == "swing" and p["price"] == 106 and p["status"] == "consumed"
+                            for p in minor["pools"]))
+        self.assertEqual(minor["patterns"]["episodes"], 0)
+
+        major = live.update(at("09:34", day), rows)
+        [breakout] = major["patterns"]["confirmations"]
+        self.assertEqual((breakout["family"], breakout["pool_type"], breakout["pool"]),
+                         ("LP-BREAKOUT", "PDH", 115))
+        self.assertEqual(major["paper"]["trades"], [])
+        final = live.update(at("09:36", day), rows)
+        [sweep] = final["confirmations"]
+        self.assertEqual((sweep["side"], sweep["pool_type"], sweep["pool"]), ("PE", "daily_swing", 132))
+        self.assertFalse(any(p["price"] == 132 for p in final["daily_liquidity_pools"]))
+
     def test_daily_pools_are_rechecked_on_each_closed_minute(self):
         from dataclasses import replace
         from quant_research.data import Dataset
@@ -2208,6 +2243,9 @@ class QuantMarketStructure(unittest.TestCase):
         expected = {"PWH": 230, "PWL": 180, "PMH": 130, "PML": 80}
         self.assertEqual({row["type"]: row["price"] for row in screen["reference_levels"]
                           if row["type"] in expected}, expected)
+        self.assertTrue(any(p["type"] == "PWH" and p["side"] == "support" for p in screen["major_levels"]))
+        self.assertFalse(any(p["type"] == "PWH" for p in screen["pools"]))
+        self.assertTrue(any(p["type"] == "PWL" for p in screen["pools"]))
         sd = load("trader-liquidity", "sweepday")
         observation = {"session": str(day), "research": screen, "close": 330, "day_hl": (325, 335)}
         with mock.patch.object(sd.TV, "LAYOUT", sd.TV.CLAUDE_LAYOUT):

@@ -10,6 +10,20 @@ def taken(price, side, high, low, penetration):
     return high - price >= penetration if side == "resistance" else price - low >= penetration
 
 
+def still_untaken(data, day, price, side, known_at, penetration):
+    """Verify that a historical reference has not already been taken before this session."""
+    for session in data.sessions:
+        if session.day >= day:
+            break
+        if session.closes <= known_at:
+            continue
+        if not data.complete(session) or any(
+                taken(price, side, b.h, b.l, penetration)
+                for b in data.session_bars(session) if b.start >= known_at):
+            return False
+    return True
+
+
 def daily_pool_candidates(data, day, penetration):
     """Require a full daily candle on either side and evidence through the prior close."""
     start = day - timedelta(days=60)
@@ -45,7 +59,8 @@ def add_daily_liquidity(screen, historical, candidates, prior_close, bars, penet
     active = [p for p in candidates if not taken(p["price"], p["side"], high, low, penetration)]
     screen["daily_liquidity_pools"] = active
     references = screen.get("reference_levels", [])
-    prices = [p["price"] for p in (*references, *screen.get("pools", ())) if p["type"] != "swing"]
+    prices = [p["price"] for p in references]
+    prices.extend(p["price"] for p in screen.get("pools", ()) if p["type"] in ("PDH", "PDL"))
     close = bars[-1].c if bars else prior_close
     gap = 2 * ZoneRules().width
     selected = []

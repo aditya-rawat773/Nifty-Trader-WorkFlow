@@ -7,12 +7,12 @@ from pathlib import Path
 import sys
 
 from .data import OPTION_EVIDENCE_BLOCKERS, local_spot_paths, read_dataset
-from .daily_liquidity import add_daily_liquidity, daily_pool_candidates
+from .daily_liquidity import add_daily_liquidity
 from .legacy import N, ROOT
-from .levels import ZoneRules, historical_level_rows
+from .levels import ZoneRules
 from .market_structure import structure_lines
 from .models import Bar, MINUTE, STEP, timestamp
-from .replay import SpotReplay, build_replay
+from .replay import SpotReplay
 from .strategy import VARIANTS, SweepRules, filter_signal
 from .liquidity_patterns import PatternRules
 from .paper_plan import PlanRules, caption as plan_caption, daily_range, plan as paper_plan
@@ -76,26 +76,34 @@ def prior_range(data, day):
     return daily_range([data.session_bars(s) for s in prior[-14:]])
 
 
+def open_review_session(data, session, include_patterns):
+    replay = SpotReplay(data, SCREEN_SWEEP_RULES, ZoneRules(), track_structure=True)
+    for past in data.sessions:
+        if past.day >= session.day:
+            break
+        replay.advance(data, past)
+    replay.pattern_rules = PatternRules() if include_patterns else None
+    return replay.begin(session)
+
+
 def session_screen(data, day, *, include_patterns=False, plan_rules=None):
     coverage = data.report(day, day, "quotes")
     blocks = set(coverage["blockers"]) - OPTION_EVIDENCE_BLOCKERS
     if blocks:
         raise ValueError("Cached spot evidence is incomplete for the review — " + ", ".join(sorted(blocks)))
-    sweep = SCREEN_SWEEP_RULES
-    frame, = build_replay(data, day, sweep, ZoneRules(), start=day, history_days=(day,),
-                          pattern_rules=PatternRules() if include_patterns else None, track_structure=True)
-    screen = summarize_frame(frame, sweep, frame.candidates, frame.session.closes)
-    historical = historical_level_rows(data, day, (level.price for level in frame.reference_levels))
-    daily, prior_close = daily_pool_candidates(data, day, sweep.penetration)
-    bars = data.session_bars(frame.session)
-    add_daily_liquidity(screen, historical, daily, prior_close, bars, sweep.penetration)
-    screen["paper"] = paper_plan(screen, bars, prior_range(data, day), plan_rules or PlanRules())
-    return screen
+    session = next(s for s in data.sessions if s.day == day)
+    current = open_review_session(data, session, include_patterns)
+    bars = data.session_bars(session)
+    for bar in bars:
+        current.observe(bar)
+    return reviewed_screen(current, current.finish(), bars, session.closes,
+                           prior_range(data, day), plan_rules or PlanRules())
 
 
 def candidate_levels(candidate):
     bullish = candidate.side == "CE"
     return {"side": candidate.side, "sweep_known_at": candidate.sweep.end.isoformat(), "pool": candidate.pool.price,
+            "pool_type": candidate.pool.pool_type,
             "trigger": candidate.sweep.h if bullish else candidate.sweep.l,
             "invalidation": candidate.sweep.l if bullish else candidate.sweep.h}
 
@@ -195,6 +203,17 @@ def local_dataset():
     return read_dataset(spot, ROOT / "research/nse-sessions-2024-2026.json")
 
 
+def reviewed_screen(current, frame, bars, through, day_range, plan_rules):
+    sweep = current.sweeps.rules
+    screen = summarize_frame(frame, sweep, current.sweeps.candidates, through, current.sweeps.pools.values())
+    daily, prior_close = current.daily_context
+    add_daily_liquidity(screen, current.historical, daily, prior_close, bars, sweep.penetration)
+    if current.major_pools is not None:
+        screen["major_levels"] = pool_rows(current.major_pools)
+    screen["paper"] = paper_plan(screen, bars, day_range, plan_rules)
+    return screen
+
+
 class IntradayScreen:
     """Warm historical context once and append validated closed bars as they arrive."""
 
@@ -211,14 +230,8 @@ class IntradayScreen:
         blockers.discard("calendar_or_spot_coverage_incomplete")  # Today's spot comes from the live feed.
         if blockers:
             raise ValueError("Research data quality check failed — " + ", ".join(sorted(blockers)))
-        self.sweep = SCREEN_SWEEP_RULES
-        replay = SpotReplay(data, self.sweep, ZoneRules(), track_structure=True)
-        for past in prior:
-            replay.advance(data, past)
-        replay.pattern_rules = PatternRules() if include_patterns else None
-        self.current = replay.begin(session)
-        self.historical = historical_level_rows(data, day, (level.price for level in self.current.reference_levels))
-        self.daily_pools, self.prior_close = daily_pool_candidates(data, day, self.sweep.penetration)
+        self.current = open_review_session(data, session, include_patterns)
+        self.sweep = self.current.sweeps.rules
         self.closed = False
         self.plan_rules = plan_rules or PlanRules()
         self.day_range = prior_range(data, day)
@@ -240,12 +253,9 @@ class IntradayScreen:
         self.closed = len(bars) == len(starts)
         frame = self.current.finish() if self.closed else self.current.frame()
         through = bars[-1].end if bars else session.opens
-        screen = summarize_frame(frame, self.sweep, self.current.sweeps.candidates, through,
-                                 self.current.sweeps.pools.values())
-        add_daily_liquidity(screen, self.historical, self.daily_pools, self.prior_close, bars, self.sweep.penetration)
+        screen = reviewed_screen(self.current, frame, bars, through, self.day_range, self.plan_rules)
         screen["through"] = through
         screen["complete"] = self.closed
-        screen["paper"] = paper_plan(screen, bars, self.day_range, self.plan_rules)
         return screen
 
 

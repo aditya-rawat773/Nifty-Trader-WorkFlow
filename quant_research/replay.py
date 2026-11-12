@@ -2,11 +2,14 @@
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from functools import cached_property
 from statistics import mean
 
+from .daily_liquidity import daily_pool_candidates, still_untaken
 from .execution import Portfolio, simulate
-from .levels import Frames, ZoneBook, extremes, level
+from .levels import Frames, ZoneBook, extremes, historical_level_rows, level
 from .market_structure import MarketStructure
+from .models import timestamp
 from .strategy import Decision, Sweeps, as_pool, filter_signal, zone_pool
 from .liquidity_patterns import LiquidityPatterns
 
@@ -38,6 +41,7 @@ class SpotReplay:
 
     def __init__(self, dataset, sweep_rules, zone_rules, *, boundary_pools=False, pattern_rules=None,
                  track_structure=False):
+        self.dataset = dataset
         self.sweep_rules = sweep_rules
         self.zone_rules = zone_rules
         self.boundary_pools = boundary_pools
@@ -53,13 +57,13 @@ class SpotReplay:
     def observe_structure(self, minutes, bar):
         self.structure[minutes].observe(bar)
 
-    def period_levels(self, periods, prior, kind, opens):
+    def period_levels(self, periods, prior, kind):
         key = (kind, prior)
         if key not in self.period_references:
             groups = periods.get(prior, ())
             levels = ()
             if self.calendar_start and self.calendar_start <= prior.isoformat() and groups and all(groups):
-                levels = extremes(kind, [bar for group in groups for bar in group], opens)
+                levels = extremes(kind, [bar for group in groups for bar in group], groups[-1][-1].end)
             self.period_references[key] = levels
         return self.period_references[key]
 
@@ -110,8 +114,8 @@ class OpenSession:
         if replay.previous is not None:
             prior = replay.previous[0]
             self.levels.extend(extremes("PD", prior, prior[-1].end))
-        weekly = replay.period_levels(replay.weeks, self.week - timedelta(days=7), "PW", session.opens)
-        monthly = replay.period_levels(replay.months, (self.month - timedelta(days=1)).replace(day=1), "PM", session.opens)
+        weekly = replay.period_levels(replay.weeks, self.week - timedelta(days=7), "PW")
+        monthly = replay.period_levels(replay.months, (self.month - timedelta(days=1)).replace(day=1), "PM")
         self.reference_levels = weekly + monthly
         if not replay.weeks[self.week]:
             self.levels.extend(weekly)
@@ -129,6 +133,50 @@ class OpenSession:
             self.book.add(replace(item, known_at=session.opens), self.atr)
             if item.source in ("PDH", "PDL"):
                 self.sweeps.add(as_pool(item, session.closes))
+        self.major_pools = None
+        if session.interval == 1:
+            self.major_pools = self.prepare_one_minute_levels()
+
+    @cached_property
+    def historical(self):
+        return historical_level_rows(self.replay.dataset, self.session.day, (p.price for p in self.reference_levels))
+
+    @cached_property
+    def daily_context(self):
+        return daily_pool_candidates(self.replay.dataset, self.session.day, self.sweeps.rules.penetration)
+
+    def prepare_one_minute_levels(self):
+        if self.replay.previous is None:
+            return ()
+        previous_bar = self.replay.previous[0][-1]
+        daily, _ = self.daily_context
+        daily_levels = [level(p["type"], p["side"], "D", p["price"], timestamp(p["created_at"]),
+                              timestamp(p["known_at"])) for p in daily]
+        historical = [level(p["type"], p["origin_side"], p["label"], p["price"],
+                            timestamp(p["created_at"]), timestamp(p["origin_known_at"])) for p in self.historical]
+        # Major levels can change roles after a prior break. Sweeps keep the original
+        # high/low side and require evidence that the liquidity is still untaken.
+        for item in (*daily_levels, *self.reference_levels, *historical):
+            if item.source == "daily_swing" or still_untaken(
+                    self.replay.dataset, self.session.day, item.price, item.side, item.known_at,
+                    self.sweeps.rules.penetration):
+                if any((p.side, p.price) == (item.side, item.price) for p in self.sweeps.pools.values()):
+                    continue
+                pool = as_pool(item, self.session.closes)
+                self.sweeps.add(replace(pool, known_at=min(pool.known_at, previous_bar.end)))
+
+        major = []
+        daily_extremes = [item for item in self.levels if item.source in ("PDH", "PDL")]
+        gap = 2 * self.replay.zone_rules.width
+        for item in (*daily_extremes, *self.reference_levels, *daily_levels, *historical):
+            if any(abs(p.price - item.price) <= gap for p in major):
+                continue
+            side = item.side
+            if item.price != previous_bar.c:
+                side = "support" if item.price < previous_bar.c else "resistance"
+            pool = as_pool(item, self.session.closes)
+            major.append(replace(pool, side=side, known_at=min(pool.known_at, previous_bar.end)))
+        return tuple(major)
 
     def observe(self, bar):
         self.bars.append(bar)
@@ -153,7 +201,7 @@ class OpenSession:
             for pool in active.values():
                 sweeps.add(pool)
         if self.patterns is not None:
-            self.patterns.update(bar, tuple(sweeps.pools.values()), book.active(bar.start))
+            self.patterns.update(bar, tuple(sweeps.pools.values()), book.active(bar.start), origins=self.major_pools)
         sweeps.update(bar, pre_sweep_zones, regime)
         pending_breaks = tuple(z for z in book.current.values() if z.status == "pending_break")
         book.observe(bar, self.atr)
