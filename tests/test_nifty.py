@@ -2123,6 +2123,41 @@ class LiquiditySessionRetest(unittest.TestCase):
 
 
 class QuantMarketStructure(unittest.TestCase):
+    def test_chart_marks_completed_week_and_month_levels_midweek(self):
+        from dataclasses import replace
+        from quant_research.data import Dataset
+        from quant_research.models import Bar, Session
+        from quant_research.review import IntradayScreen
+
+        day = datetime.date(2026, 11, 12)
+        prices = {
+            datetime.date(2026, 10, 1): (120, 80),
+            datetime.date(2026, 10, 30): (130, 90),
+            datetime.date(2026, 11, 2): (220, 180),
+            datetime.date(2026, 11, 6): (230, 190),
+            datetime.date(2026, 11, 9): (310, 290),
+            datetime.date(2026, 11, 11): (330, 300),
+        }
+        sessions = tuple(Session(d, at("09:15", d), at("15:30", d)) for d in (*prices, day))
+        spot = {s.day: tuple(Bar(start, low, high, low, high) for start in s.starts())
+                for s in sessions[:-1] for high, low in (prices[s.day],)}
+        data = Dataset("synthetic", {}, sessions, spot, (), {}, {},
+                       {"calendar_coverage": ["2026-10-01", str(day)]}, ())
+        screen = IntradayScreen(data, day, interval=1).update(at("09:15", day), [])
+        expected = {"PWH": 230, "PWL": 180, "PMH": 130, "PML": 80}
+        self.assertEqual({row["type"]: row["price"] for row in screen["reference_levels"]}, expected)
+        sd = load("trader-liquidity", "sweepday")
+        observation = {"session": str(day), "research": screen, "close": 330, "day_hl": (325, 335)}
+        with mock.patch.object(sd.TV, "LAYOUT", sd.TV.CLAUDE_LAYOUT):
+            drawn = sd.TV.research_shapes(observation, "levels")
+        self.assertEqual({s["text"]: s["point"]["price"] for s in drawn if s["text"] in expected}, expected)
+        self.assertTrue(all(s["shape"] == "horizontal_ray" for s in drawn))
+
+        partial = replace(data, spot={d: rows for d, rows in spot.items() if d != datetime.date(2026, 11, 6)})
+        screen = IntradayScreen(partial, day, interval=1).update(at("09:15", day), [])
+        self.assertEqual({row["type"]: row["price"] for row in screen["reference_levels"]},
+                         {"PMH": 130, "PML": 80})
+
     def test_one_minute_live_pass_dispatches_each_fresh_close_after_a_delay(self):
         sd = load("trader-liquidity", "sweepday")
         now = at("10:03") + datetime.timedelta(seconds=30)

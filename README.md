@@ -124,4 +124,6 @@ On each completed one-minute NIFTY spot candle the sweep-day job checks sweeps, 
 
 LS-SWEEP and LP-PULLBACK watch and confirmation messages include the 1-hour bias and 15-minute market structure. Both use full candles anchored to the NSE session open. An initial close beyond a confirmed fractal range sets bias. After that, a close beyond the next confirmed impulse pivot marks BOS, and a close through the protected pullback extreme marks a market shift. A wick through a tracked boundary is recorded separately. These labels are alert context. The completed-session research review shows the final structure state.
 
+The chart includes the prior session, prior completed calendar week and prior completed calendar month high and low. The weekly and monthly lines require complete spot coverage for the reference period.
+
 For an on-demand review, run `python3 skills/trader-liquidity/sweepday.py research-review --day YYYY-MM-DD` from source. Add `--fetch-spot` if the one-minute session is missing from the cache, or `--interval 5` for the five-minute research model. The installed sweep-day script supports the same subcommand. See the [research implementation notes](docs/research/IMPLEMENTATION_SUMMARY.md).

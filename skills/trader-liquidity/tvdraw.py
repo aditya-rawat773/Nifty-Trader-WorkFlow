@@ -77,7 +77,7 @@ def watch_box(start, end, trigger, invalidation, text, short):
 # come, TradingView's long / short position box once it does, and the latest few taken swings as grey stubs.
 
 SHORT = {"LS-SWEEP": "LS", "LP-BREAKOUT": "BO", "LP-PULLBACK": "PB", "LP-SWEPT-PULLBACK": "SP", "LP-REVERSAL": "RV"}
-POOL_NAMES = {"PDH": "PDH", "PDL": "PDL"}
+POOL_NAMES = {name: name for name in ("PDH", "PDL", "PWH", "PWL", "PMH", "PML")}
 SOLID, DOTTED = 0, 1                              # TradingView line styles
 
 
@@ -94,14 +94,14 @@ def level_line(start, end, price, text, color, width, style, above, ray=False, t
 
 
 def pool_lines(o, pools, recent_used=4, keep_major=False):
-    """Resting pools near the day's range are rays to the right edge: PDH/PDL solid and named, swings dotted with only
+    """Resting pools near the day's range are rays to the right edge: prior-period levels solid and named, swings dotted with only
     their price on the axis (swings closer than a label's height share one price tag). Taken levels are grey: the
     latest `recent_used` taken swings stop at the candle that took them; a taken PDH/PDL does the same, or with
     `keep_major` stays for the whole day with its name."""
     day_open = ts(o["session"], "09:15")
     lo, hi = o.get("day_hl") or (o["close"], o["close"])
     pad = max(30.0, 0.5 * (hi - lo))
-    major = lambda p: p["type"] in ("PDH", "PDL")
+    major = lambda p: p["type"] in POOL_NAMES
     used = [p for p in pools if p["status"] == "consumed"]
     resting = [p for p in pools if p["status"] != "consumed" and (major(p) or lo - pad <= p["price"] <= hi + pad)]
     shown = resting + [p for p in used if major(p)] + ([p for p in used if not major(p)][-recent_used:] if recent_used else [])
@@ -171,10 +171,11 @@ def research_shapes(o, mode=None):
     review = o.get("research")
     if not review or LAYOUT != CLAUDE_LAYOUT:
         return []
+    pools = [*(review.get("pools") or ()), *(review.get("reference_levels") or ())]
     if (mode or N.config().get("quant_chart", "levels")) != "boxes":
         live = trade_lines(o, review)
         taken = {s["point"]["price"] for s in live}                        # the highlight replaces the plain level
-        return [s for s in pool_lines(o, review.get("pools") or (), recent_used=0, keep_major=True)
+        return [s for s in pool_lines(o, pools, recent_used=0, keep_major=True)
                 if s["point"]["price"] not in taken] + live
     shapes = []
     for setup in review.get("pending", ()):
@@ -191,7 +192,7 @@ def research_shapes(o, mode=None):
                                              "<" if short else ">", N.num(plan["trigger"]))
         shapes.append(watch_box(stamp_ts(plan["opened_at"]), stamp_ts(plan["deadline"]),
                                 plan["trigger"], plan["invalidation"], text, short))
-    shapes.extend(pool_lines(o, review.get("pools") or ()))
+    shapes.extend(pool_lines(o, pools))
     bar_seconds = review.get("interval", 5) * 60
     upto = stamp_ts(o["last_bar"]) + bar_seconds if o.get("last_bar") else ts(o["session"], "15:15")
     for trade in (review.get("paper") or {}).get("trades", ()):

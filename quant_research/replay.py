@@ -24,6 +24,7 @@ class ReplayDay:
     rejected: tuple
     patterns: dict | None = None
     structure: dict | None = None
+    reference_levels: tuple = ()
 
 
 def period_keys(day):
@@ -42,6 +43,7 @@ class SpotReplay:
         self.boundary_pools = boundary_pools
         self.pattern_rules = pattern_rules
         self.weeks, self.months = defaultdict(list), defaultdict(list)
+        self.period_references = {}
         self.previous = None
         coverage = dataset.provenance.get("calendar_coverage")
         self.calendar_start = coverage[0] if coverage else None
@@ -51,12 +53,15 @@ class SpotReplay:
     def observe_structure(self, minutes, bar):
         self.structure[minutes].observe(bar)
 
-    def period_levels(self, periods, current, prior, kind, opens):
-        groups = periods.get(prior, ())
-        if (not periods[current] and self.calendar_start and self.calendar_start <= prior.isoformat()
-                and groups and all(groups)):
-            return extremes(kind, [bar for group in groups for bar in group], opens)
-        return ()
+    def period_levels(self, periods, prior, kind, opens):
+        key = (kind, prior)
+        if key not in self.period_references:
+            groups = periods.get(prior, ())
+            levels = ()
+            if self.calendar_start and self.calendar_start <= prior.isoformat() and groups and all(groups):
+                levels = extremes(kind, [bar for group in groups for bar in group], opens)
+            self.period_references[key] = levels
+        return self.period_references[key]
 
     def begin(self, session, keep_history=False):
         return OpenSession(self, session, keep_history)
@@ -105,10 +110,13 @@ class OpenSession:
         if replay.previous is not None:
             prior = replay.previous[0]
             self.levels.extend(extremes("PD", prior, prior[-1].end))
-        self.levels.extend(replay.period_levels(replay.weeks, self.week, self.week - timedelta(days=7),
-                                                "PW", session.opens))
-        self.levels.extend(replay.period_levels(replay.months, self.month, (self.month - timedelta(days=1)).replace(day=1),
-                                                "PM", session.opens))
+        weekly = replay.period_levels(replay.weeks, self.week - timedelta(days=7), "PW", session.opens)
+        monthly = replay.period_levels(replay.months, (self.month - timedelta(days=1)).replace(day=1), "PM", session.opens)
+        self.reference_levels = weekly + monthly
+        if not replay.weeks[self.week]:
+            self.levels.extend(weekly)
+        if not replay.months[self.month]:
+            self.levels.extend(monthly)
         round_step = replay.zone_rules.round_step
         if round_step and replay.previous is not None:
             close = replay.previous[0][-1].c
@@ -173,7 +181,7 @@ class OpenSession:
                          tuple(sweeps.signals), tuple(sweeps.rejections),
                          self.patterns.snapshot() if self.patterns is not None else None,
                          {str(n): state.snapshot() for n, state in self.replay.structure.items()}
-                         if self.replay.structure else None)
+                         if self.replay.structure else None, self.reference_levels)
 
     def finish(self):
         self.sweeps.end_session(self.session.closes)

@@ -168,6 +168,13 @@ def summarize_frame(frame, sweep, candidates, through, pools=None):
         result["patterns"] = frame.patterns
     if frame.structure is not None:
         result["structure"] = frame.structure
+    if frame.reference_levels:
+        result["reference_levels"] = [
+            {"type": level.source, "side": level.side, "price": level.price,
+             "created_at": level.created_at.isoformat(), "known_at": level.known_at.isoformat(),
+             "status": "reference", "consumed_at": None}
+            for level in frame.reference_levels
+        ]
     if pools is None and frame.pools:          # a replay with history: the last state of each pool
         last = {}
         for _, pool in frame.pools:
