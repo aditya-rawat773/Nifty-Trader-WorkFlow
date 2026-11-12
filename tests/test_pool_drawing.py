@@ -1,6 +1,7 @@
 """The strategy's pools (PDH/PDL and 5m swings) in the research screen and on the TradingView Claude layout."""
 from dataclasses import replace
 from datetime import datetime, timedelta
+import tempfile
 import unittest
 from unittest import mock
 
@@ -54,9 +55,9 @@ class PoolsOnTheChart(unittest.TestCase):
         o = {"session": "2026-11-09", "close": 25050, "day_hl": (25000, 25100),
              "research": {"caption": "Quant Research (spot only)", "confirmations": [], "pools": pools}}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
-            shapes = chart.research_shapes(o)
+            shapes = chart.research_shapes(o, "boxes")
         lines = {s["text"]: s for s in shapes if s["text"]}
-        self.assertTrue(all(s["shape"] == "trend_line" for s in shapes))    # levels only: no summary, no boxes
+        self.assertTrue(all(s["shape"] == "trend_line" for s in shapes))    # no summary text
         pdh = lines["PDH 25,131.85"]
         self.assertEqual((pdh["point"]["time"], pdh["point2"]["time"]),
                          (chart.ts("2026-11-09", "09:15"), chart.ts("2026-11-09", "15:25")))
@@ -74,10 +75,10 @@ class PoolsOnTheChart(unittest.TestCase):
 
 
 class CleanChart(unittest.TestCase):
-    """Only levels, watch boxes and position boxes: no arrows, labels, results or P&L."""
+    """config quant_chart "boxes": levels, watch boxes and position boxes: no arrows, labels, results or P&L."""
     PDL = pool("PDL", "support", 25000.0, at(14, 30, 8), at(15, 30, 8), "consumed", at(10, 25))
 
-    def draw(self, paper, pending=(), last_bar="2026-11-09 11:30:00"):
+    def draw(self, paper, pending=(), last_bar="2026-11-09 11:30:00", mode="boxes"):
         conf = [{"trade_number": 1, "side": "CE", "sweep_known_at": at(10, 25), "confirmed_at": at(10, 30), "pool": 25000.0,
                  "trigger": 25004.0, "price": 25005.0, "stop": 24985.0, "variants": ["LS-001"]}]
         o = {"session": "2026-11-09", "close": 25100, "day_hl": (24990, 25160), "last_bar": last_bar,
@@ -85,7 +86,7 @@ class CleanChart(unittest.TestCase):
                           "patterns": {"confirmations": [{"family": "LP-BREAKOUT", "side": "PE", "confirmed_at": at(12, 0),
                                                           "pattern_id": "LP/9", "price": 25120.0, "stop": 25140.0}]}}}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
-            return chart.research_shapes(o)
+            return chart.research_shapes(o, mode)
 
     def test_trades_are_position_boxes_and_nothing_else_marks_a_signal(self):
         trade = {"number": 1, "side": "CE", "families": ["LS-SWEEP"], "signal_ids": ["LS/1"], "confirmed_at": at(10, 30),
@@ -114,6 +115,48 @@ class CleanChart(unittest.TestCase):
         [box] = [s for s in shapes if s["shape"] == "short_position"]
         self.assertEqual(box["point2"]["time"], chart.stamp_ts(at(11, 35)))      # to the 11:30 candle's close
         self.assertFalse([s for s in shapes if s["shape"] == "rectangle"])
+
+    def test_by_default_only_the_levels_are_drawn(self):
+        watch = {"side": "PE", "sweep_known_at": at(11, 5), "deadline": at(11, 20), "trigger": 25140.0,
+                 "invalidation": 25160.0, "pool": 25150.0, "trade_number": 2}
+        trade = {"number": 1, "side": "CE", "families": ["LS-SWEEP"], "signal_ids": ["LS/1"], "confirmed_at": at(10, 30),
+                 "entry_at": at(10, 30), "entry": 25005.0, "stop": 24985.0, "risk": 20.0, "target": 25035.0,
+                 "status": "stop", "exit": 24985.0, "exit_at": at(10, 50), "R": -1.0}
+        paper = {"rules": {"max_trades": 3}, "trades": [trade], "skipped": [], "day_r": -1.0}
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(chart.N, "HOME", home):
+            shapes = self.draw(paper, [watch], mode=None)                  # no config key: levels
+            self.assertEqual([s["shape"] for s in shapes], ["trend_line"])
+            chart.N.write_json("config.json", {"quant_chart": "boxes"})
+            kinds = {s["shape"] for s in self.draw(paper, [watch], mode=None)}
+            self.assertEqual(kinds, {"trend_line", "rectangle", "long_position"})
+
+
+class LevelsOnly(unittest.TestCase):
+    """The default chart: PDH/PDL for the whole day (grey once taken), resting swings, nothing else."""
+
+    def test_taken_swings_leave_and_a_taken_pdl_stays_grey_with_its_label(self):
+        pools = [pool("PDH", "resistance", 25131.85, at(14, 20, 8), at(15, 30, 8)),
+                 pool("PDL", "support", 24985.3, at(14, 30, 8), at(15, 30, 8), "consumed", at(10, 5)),
+                 pool("swing", "resistance", 25060.0, at(9, 40), at(9, 55)),
+                 pool("swing", "support", 25010.0, at(9, 50), at(10, 5))]
+        pools += [pool("swing", "support", 25000.0 + i, at(9, 20 + i), at(9, 35 + i), "consumed", at(11, i))
+                  for i in range(8)]
+        o = {"session": "2026-11-09", "close": 25050, "day_hl": (25000, 25100),
+             "research": {"caption": "Quant Research (spot only)", "confirmations": [], "pools": pools,
+                          "pending": [{"side": "PE", "sweep_known_at": at(11, 5), "deadline": at(11, 20),
+                                       "trigger": 25140.0, "invalidation": 25160.0, "pool": 25150.0, "trade_number": 2}]}}
+        with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
+            shapes = chart.research_shapes(o, "levels")
+        self.assertEqual(sorted(s["text"] for s in shapes),
+                         ["PDH 25,131.85", "PDL 24,985.30", "Swing H 25,060.00", "Swing L 25,010.00"])
+        self.assertTrue(all(s["shape"] == "trend_line" for s in shapes))
+        pdl = next(s for s in shapes if s["text"].startswith("PDL"))
+        day = (chart.ts("2026-11-09", "09:15"), chart.ts("2026-11-09", "15:25"))
+        self.assertEqual((pdl["point"]["time"], pdl["point2"]["time"]), day)
+        self.assertEqual((pdl["overrides"]["linecolor"], pdl["overrides"]["linestyle"], pdl["overrides"]["showLabel"]),
+                         (chart.GREY, chart.SOLID, True))
+        swing = next(s for s in shapes if s["text"].startswith("Swing L"))
+        self.assertEqual((swing["overrides"]["linecolor"], swing["overrides"]["linestyle"]), (chart.GREEN, chart.DOTTED))
 
 
 if __name__ == "__main__":

@@ -1583,7 +1583,7 @@ class Liquidity(unittest.TestCase):
                 mock.patch.object(N, "telegram", return_value=True) as send, mock.patch.object(sd, "log"), \
                 mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT), \
                 mock.patch.object(chart, "snapshot", side_effect=chart.TVError("unavailable")) as snapshot:
-            shapes = chart.research_shapes(o)
+            shapes = chart.research_shapes(o, "boxes")
             [watch] = shapes
             self.assertEqual(watch["shape"], "rectangle")
             self.assertEqual((watch["point"]["price"], watch["point2"]["price"]), (22720, 22703))
@@ -1646,7 +1646,7 @@ class Liquidity(unittest.TestCase):
         report = {"session": D.isoformat(), "close": base, "day_hl": (base - 50, base + 50),
                   "research": {"caption": "Quant", "confirmations": [], "paper": paper}}
         with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
-            shapes = chart.research_shapes(report)
+            shapes = chart.research_shapes(report, "boxes")
         [box] = [s for s in shapes if s["shape"] == "long_position"]
         self.assertEqual((box["point"]["price"], box["overrides"]["profitLevel"], box["overrides"]["stopLevel"]),
                          (base, 630, 420))                              # target +31.5, stop -21, in 0.05 ticks
@@ -1811,7 +1811,7 @@ class Liquidity(unittest.TestCase):
             self.assertIn("Close above 22,715.00", send.call_args.args[1])
             self.assertEqual(snapshot.call_args.kwargs["through"], "10:40")
             observation = {"session": D.isoformat(), "close": 22710, "research": screen}
-            shapes = sd.TV.research_shapes(observation)
+            shapes = sd.TV.research_shapes(observation, "boxes")
             self.assertTrue(any(shape.get("text", "").startswith("PB CE watch · close > 22,715.00") for shape in shapes))
             self.assertTrue(any(shape["shape"] == "rectangle" for shape in shapes))
             later = dict(screen, through=at("10:25"), patterns=dict(patterns, pending=[], confirmations=[signal]))

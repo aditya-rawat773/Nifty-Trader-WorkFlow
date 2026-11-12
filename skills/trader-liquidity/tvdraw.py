@@ -69,9 +69,10 @@ def watch_box(start, end, trigger, invalidation, text, short):
 
 
 # ------------------------------------------------------------------ the Quant research chart (clean)
-# Only three things: the levels the strategy watches (PDH / PDL solid, swings dotted; labelled at the right edge while
-# resting, grey and unlabelled once taken), a faint amber watch box where a trade may come, and TradingView's long /
-# short position box once it does. No arrows, no results or P&L, no summary text.
+# By default only the levels the strategy watches: PDH / PDL solid and always there (grey once taken), today's resting
+# swings dotted, each labelled at the right edge; a swing that has been taken leaves the chart. No boxes, arrows,
+# results or P&L. config "quant_chart": "boxes" adds a faint amber watch box where a trade may come, TradingView's
+# long / short position box once it does, and the latest few taken swings as grey stubs.
 
 SHORT = {"LS-SWEEP": "LS", "LP-BREAKOUT": "BO", "LP-PULLBACK": "PB", "LP-SWEPT-PULLBACK": "SP", "LP-REVERSAL": "RV"}
 POOL_NAMES = {"PDH": "PDH", "PDL": "PDL"}
@@ -85,21 +86,26 @@ def level_line(start, end, price, text, color, width, style, above):
                                         "vertLabelsAlign": "bottom" if above else "top"}}
 
 
-def pool_lines(o, pools, recent_used=4):
-    """Resting pools near the day's range run to 15:25 with the label at the right edge; a taken PDH/PDL and the
-    latest few taken swings stop, grey and unlabelled, at the candle that took them. PDH/PDL solid, swings dotted."""
+def pool_lines(o, pools, recent_used=4, keep_major=False):
+    """Resting pools near the day's range run to 15:25 with the label at the right edge. PDH/PDL solid, swings dotted.
+    Taken levels are grey: the latest `recent_used` taken swings stop, unlabelled, at the candle that took them; a
+    taken PDH/PDL does the same, or with `keep_major` stays for the whole day with its label."""
     day_open, day_end = ts(o["session"], "09:15"), ts(o["session"], "15:25")
     lo, hi = o.get("day_hl") or (o["close"], o["close"])
     pad = max(30.0, 0.5 * (hi - lo))
     major = lambda p: p["type"] in ("PDH", "PDL")
     used = [p for p in pools if p["status"] == "consumed"]
     resting = [p for p in pools if p["status"] != "consumed" and (major(p) or lo - pad <= p["price"] <= hi + pad)]
-    shown = resting + [p for p in used if major(p)] + [p for p in used if not major(p)][-recent_used:]
+    shown = resting + [p for p in used if major(p)] + ([p for p in used if not major(p)][-recent_used:] if recent_used else [])
     shapes = []
     for p in [p for p in shown if p["status"] == "consumed"]:
-        start = max(stamp_ts(p["created_at"]), day_open)
-        shapes.append(level_line(start, max(stamp_ts(p["consumed_at"]), start + 300), p["price"], "", GREY,
-                                 1, SOLID if major(p) else DOTTED, p["side"] == "resistance"))
+        start, high = max(stamp_ts(p["created_at"]), day_open), p["side"] == "resistance"
+        if keep_major and major(p):
+            shapes.append(level_line(start, day_end, p["price"], "%s %s" % (p["type"], N.num(p["price"])), GREY,
+                                     1, SOLID, high))
+        else:
+            shapes.append(level_line(start, max(stamp_ts(p["consumed_at"]), start + 300), p["price"], "", GREY,
+                                     1, SOLID if major(p) else DOTTED, high))
     near = max(8.0, 0.025 * (hi - lo))           # labels closer than this would overlap: one label for the group
     labelled = []
     for p in sorted((p for p in shown if p["status"] != "consumed"), key=lambda p: p["price"]):
@@ -128,11 +134,14 @@ def position_box(t, upto):
                           "stopLevel": round(abs(t["entry"] - t["stop"]) / TICK), "showPriceLabels": False}}
 
 
-def research_shapes(o):
-    """The Quant research chart: the levels, open watch boxes and paper trades' position boxes."""
+def research_shapes(o, mode=None):
+    """The Quant research chart. `mode` (config "quant_chart"): "levels" (the default) draws the levels only;
+    "boxes" adds open watch boxes, paper trades' position boxes and the latest taken swings."""
     review = o.get("research")
     if not review or LAYOUT != CLAUDE_LAYOUT:
         return []
+    if (mode or N.config().get("quant_chart", "levels")) != "boxes":
+        return pool_lines(o, review.get("pools") or (), recent_used=0, keep_major=True)
     shapes = []
     for setup in review.get("pending", ()):
         short = setup["side"] == "PE"
