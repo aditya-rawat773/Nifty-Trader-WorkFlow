@@ -2123,6 +2123,25 @@ class LiquiditySessionRetest(unittest.TestCase):
 
 
 class QuantMarketStructure(unittest.TestCase):
+    def test_one_minute_levels_draw_major_map_and_distinct_paper_setup_rays(self):
+        chart = load("trader-liquidity", "tvdraw")
+        base = {"created_at": at("09:35").isoformat(), "status": "eligible", "side": "support"}
+        major = dict(base, type="PWH", price=22700)
+        swings = [dict(base, type="swing", price=price, status="consumed")
+                  for price in (22720, 22740, 22740.85, 22760)]
+        trades = [
+            {"pools": [22720], "side": "PE", "status": "target", "stop": 22735, "target": 22695},
+            {"pools": [22740], "side": "CE", "status": "target", "stop": 22725, "target": 22765},
+            {"pools": [22740.85], "side": "CE", "status": "stop", "stop": 22725, "target": 22765},
+        ]
+        review = {"interval": 1, "major_levels": [major], "pools": swings, "paper": {"trades": trades}}
+        observation = {"session": str(D), "close": 22730, "research": review}
+        with mock.patch.object(chart, "LAYOUT", chart.CLAUDE_LAYOUT):
+            shapes = chart.research_shapes(observation, "levels")
+        self.assertTrue(all(s["shape"] == "horizontal_ray" for s in shapes))
+        self.assertEqual({s["point"]["price"]: s["text"] for s in shapes},
+                         {22700: "PWH", 22720: "BUY PE · SL 22,735.00 · T 22,695.00", 22740: ""})
+
     def test_one_minute_sweeps_use_daily_pools_and_breakouts_use_major_levels(self):
         from quant_research.data import Dataset
         from quant_research.models import Bar, MINUTE, Session

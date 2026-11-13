@@ -131,4 +131,6 @@ Daily buy-side and sell-side pools come from the preceding 60 calendar days of c
 
 The one-minute sweep engine checks every eligible daily swing pool, including pools beyond the chart's display limit, as well as PDH/PDL, current-session one-minute swings and untaken weekly, monthly and selected 45-minute or hourly references. Breakout and reversal watches start from the major levels known at the open: prior-day, weekly and monthly extremes, untaken daily swings and the selected 45-minute or hourly references. Major levels within 10 points share one trigger, with prior-period extremes taking precedence. The prior close determines which side of a major level the session starts on.
 
+The default one-minute chart shows the major levels and the sources of that day's paper setups as horizontal rays. Setup prices within one point share a line. The active paper setup, or the first completed setup when there is no active one, gets the amber stop and target label.
+
 For an on-demand review, run `python3 skills/trader-liquidity/sweepday.py research-review --day YYYY-MM-DD` from source. Add `--fetch-spot` if the one-minute session is missing from the cache, or `--interval 5` for the five-minute research model. The installed sweep-day script supports the same subcommand. See the [research implementation notes](docs/research/IMPLEMENTATION_SUMMARY.md).

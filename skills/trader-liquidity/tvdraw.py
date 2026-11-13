@@ -129,18 +129,21 @@ def pool_lines(o, pools, recent_used=4, keep_major=False):
     return shapes
 
 
-def trade_lines(o, review):
+def trade_lines(o, review, *, trades=None):
     """The level a running paper trade comes from, highlighted: a thick amber ray to the right edge whose label carries
     the plan ("BUY PE · SL 25,324.05 · T 25,258.68", then "PE running · ..." once entered). Only while the trade waits
     for its entry or is open: a finished trade leaves nothing. A trade on several pools labels the first only."""
     day_open = ts(o["session"], "09:15")
     pools = {p["price"]: p for p in review.get("pools") or ()}
     shapes = []
-    for t in (review.get("paper") or {}).get("trades", ()):
-        if t.get("status") not in ("awaiting_entry", "open"):
-            continue
+    if trades is None:
+        trades = [t for t in (review.get("paper") or {}).get("trades", ())
+                  if t.get("status") in ("awaiting_entry", "open")]
+    for t in trades:
         short = t["side"] == "PE"
         what = "BUY %s" % t["side"] if t["status"] == "awaiting_entry" else "%s running" % t["side"]
+        if t["status"] in ("target", "stop", "time"):
+            what = "BUY %s" % t["side"]
         plan = "%s · SL %s · T %s" % (what, N.num(t["stop"]), N.num(t["target"]))
         for n, price in enumerate(sorted(set(t.get("pools") or ()), reverse=not short)):
             pool = pools.get(price)
@@ -152,6 +155,35 @@ def trade_lines(o, review):
             line["front"] = True                                            # above the candles: the plan stays readable
             shapes.append(line)
     return shapes
+
+
+def major_setup_lines(o, review):
+    """Draw the major map and the distinct levels used by today's paper plans."""
+    pools = review.get("pools") or ()
+    refs = {p["price"]: p for p in (review.get("reference_levels") or ())}
+    refs.update({p["price"]: p for p in (review.get("daily_liquidity_pools") or ())})
+    major = [dict(p, status="reference", label=POOL_NAMES.get(p["type"]) or refs.get(p["price"], {}).get("label") or
+                  {"daily_swing": "Daily BSL" if p["side"] == "resistance" else "Daily SSL",
+                   "historical_swing": "45m / 1H"}.get(p["type"]))
+             for p in review["major_levels"]]
+    trades = [t for t in (review.get("paper") or {}).get("trades", ()) if t.get("pools")]
+    if not trades:
+        return pool_lines(o, major, recent_used=0, keep_major=True)
+    focus = next((t for t in reversed(trades) if t["status"] in ("awaiting_entry", "open")), trades[0])
+    price = focus["pools"][0]
+    sources = {p["price"]: p for p in (*major, *pools)}
+    amber, = trade_lines(o, dict(review, pools=list(sources.values())), trades=[dict(focus, pools=[price])])
+    # The chart bridge can reject bringToFront on some chart states.
+    amber.pop("front", None)
+    selected = [p for p in major if p["price"] != price]
+    seen = [price, *(p["price"] for p in selected)]
+    for trade in trades:
+        for origin in trade["pools"]:
+            if origin in sources and all(abs(origin - p) > 1 for p in seen):
+                side = "resistance" if trade["side"] == "PE" else "support"
+                selected.append(dict(sources[origin], side=side, status="reference"))
+                seen.append(origin)
+    return pool_lines(o, selected, recent_used=0, keep_major=True) + [amber]
 
 
 def position_box(t, upto, bar_seconds=300):
@@ -177,6 +209,8 @@ def research_shapes(o, mode=None):
              if p["type"] not in ("PWH", "PWL", "PMH", "PML", "daily_swing", "historical_swing")]
     pools.extend(review.get("reference_levels") or ())
     if (mode or N.config().get("quant_chart", "levels")) != "boxes":
+        if review.get("interval") == 1 and "major_levels" in review:
+            return major_setup_lines(o, review)
         live = trade_lines(o, review)
         taken = {s["point"]["price"] for s in live}                        # the highlight replaces the plain level
         return [s for s in pool_lines(o, pools, recent_used=0, keep_major=True)
