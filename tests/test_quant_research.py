@@ -2,14 +2,16 @@
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from quant_research.agents import Capability, Role, access
 from quant_research.data import Dataset, OptionBar
 from quant_research.execution import (SCENARIOS, ExecutionRules, Portfolio, RiskPolicy, choose_contract, eligible_quote,
                                       fee_config, fees, net_at, net_target, simulate)
-from quant_research.experiments.runner import experiment, main
+from quant_research.experiments.runner import experiment, main, source_version
 from quant_research.levels import Frames, ZoneBook, ZoneRules, level
 from quant_research.models import Bar, Contract, Quote, Session, STEP
 from quant_research.records import Records, canonical
@@ -414,6 +416,13 @@ class Experiment(unittest.TestCase):
                 store.save(altered)
         with self.assertRaises(PermissionError):
             access(Role.SCIENTIST, Capability.RESULTS, {Capability.RESULTS: {}})
+
+    def test_source_version_without_git(self):
+        with mock.patch("quant_research.experiments.runner.subprocess.run",
+                        side_effect=subprocess.CalledProcessError(128, ["git", "rev-parse", "HEAD"])):
+            version = source_version()
+        self.assertEqual(version["git_commit"], "unknown")
+        self.assertEqual(len(version["source_checksum"]), 64)
 
     def test_paired_and_cluster_results(self):
         result = simulate(signal(), fixture((quote(signal().at + timedelta(seconds=1)), quote(SESSION.flat, 120, 121))),

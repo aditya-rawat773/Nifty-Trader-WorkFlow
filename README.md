@@ -108,7 +108,7 @@ use them to construct paper orders.
 python3 -m unittest discover -s tests -v
 ```
 
-The tests run offline. They replay a recorded Dhan session (Oct 22 2026) through the whole chain, from entry to a paper stop-out. They also check that the client refuses order paths and that no skill script contains order code.
+The tests run offline on Linux and macOS using Python 3.10+ standard library only (no third-party packages, API credentials, or TradingView Desktop required). They replay a recorded Dhan session (Oct 22 2026) through the whole chain, from entry to a paper stop-out, and exercise the Quant Research engine with synthetic fixtures. They also check that the client refuses order paths and that no skill script contains order code. Set `$NIFTY_TRADER_HOME` to override the default state directory (`~/dayT/trader`).
 
 ## Notes
 

@@ -25,11 +25,15 @@ STUDY_START = date(2024, 11, 4)
 
 
 def source_version():
-    git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, capture_output=True, check=True)
+    try:
+        git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, capture_output=True, check=True)
+        commit = git.stdout.strip() or "unknown"
+    except (OSError, subprocess.CalledProcessError):
+        commit = "unknown"
     paths = sorted((ROOT / "quant_research").rglob("*.py"))
     paths.extend(ROOT / name for name in ("lib/niftyopt.py", "skills/trader-analysis/ta.py", "skills/trader-risk/check.py"))
     files = {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in paths}
-    return {"git_commit": git.stdout.strip(), "source_checksum": checksum(files)}
+    return {"git_commit": commit, "source_checksum": checksum(files)}
 
 
 def run_matrix(replay, data, start, end, sweep, execution, risk, seed, variants, *, detailed=True):

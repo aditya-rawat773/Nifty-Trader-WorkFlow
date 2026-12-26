@@ -1678,9 +1678,13 @@ class Liquidity(unittest.TestCase):
     def test_sweepday_pieces(self):
         sd = load("trader-liquidity", "sweepday")
         p = sd.plist_dict()
-        self.assertEqual(p["ProgramArguments"][:2], ["/opt/homebrew/bin/python3", "-u"])
+        self.assertEqual(p["ProgramArguments"][:2], [sd.PYTHON, "-u"])
         self.assertEqual([(x["Weekday"], x["Hour"], x["Minute"]) for x in p["StartCalendarInterval"]],
                          [(w, 9, 0) for w in range(1, 6)])
+        with mock.patch.object(sd.sys, "platform", "linux"):
+            self.assertIn("not supported", sd.schedule_text())
+            self.assertEqual(sd.install_schedule(mock.Mock()), 1)
+            self.assertEqual(sd.uninstall_schedule(mock.Mock()), 1)
         rang = []
         with mock.patch.object(sd.N, "notify", side_effect=lambda t, m, c=None: rang.append(t)):
             once = sd.Once(CFG)

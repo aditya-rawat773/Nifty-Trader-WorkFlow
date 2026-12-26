@@ -29,7 +29,7 @@ import tvdraw as TV  # noqa: E402
 
 LABEL = "com.dayt.trader-sweepday"
 PLIST = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % LABEL)
-PYTHON = "/opt/homebrew/bin/python3"
+PYTHON = "/opt/homebrew/bin/python3" if sys.platform == "darwin" and os.path.exists("/opt/homebrew/bin/python3") else sys.executable
 STEP = datetime.timedelta(minutes=5)
 QUANT_INTERVAL = 1
 
@@ -714,6 +714,8 @@ def plist_dict():
 
 
 def schedule_text():
+    if sys.platform != "darwin":
+        return "not supported on %s (launchd is macOS-only)" % sys.platform
     if not os.path.exists(PLIST):
         return "not installed"
     p = subprocess.run(["launchctl", "print", "gui/%d/%s" % (os.getuid(), LABEL)], capture_output=True, text=True)
@@ -722,6 +724,9 @@ def schedule_text():
 
 
 def install_schedule(a):
+    if sys.platform != "darwin":
+        print("launchd scheduling is macOS-only (current platform: %s)" % sys.platform, file=sys.stderr)
+        return 1
     os.makedirs(N.path("logs"), exist_ok=True)
     os.makedirs(os.path.dirname(PLIST), exist_ok=True)
     with open(PLIST, "wb") as f:
@@ -737,6 +742,9 @@ def install_schedule(a):
 
 
 def uninstall_schedule(a):
+    if sys.platform != "darwin":
+        print("launchd scheduling is macOS-only (current platform: %s)" % sys.platform, file=sys.stderr)
+        return 1
     subprocess.run(["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), LABEL)], capture_output=True)
     if os.path.exists(PLIST):
         os.remove(PLIST)

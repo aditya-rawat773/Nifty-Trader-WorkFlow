@@ -126,8 +126,12 @@ def main(argv=None):
     if session.closes > N.now_ist():
         raise ValueError('A complete closed session is required')
     screen = session_screen(data, args.day, include_patterns=True)
-    result = {'day': str(args.day), 'source_commit': subprocess.check_output(
-        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(), 'data_checksums': data.checksums,
+    try:
+        commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True,
+                                         stderr=subprocess.DEVNULL).strip() or 'unknown'
+    except (OSError, subprocess.CalledProcessError):
+        commit = 'unknown'
+    result = {'day': str(args.day), 'source_commit': commit, 'data_checksums': data.checksums,
         'source_checksums': {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in (
             Path(__file__), ROOT/'quant_research/liquidity_patterns.py', ROOT/'quant_research/replay.py',
             ROOT/'quant_research/review.py', SKILLS/'trader-liquidity/sweep.py',
