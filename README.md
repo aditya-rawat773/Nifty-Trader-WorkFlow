@@ -26,7 +26,7 @@ not a validated edge.
 
 ## Historical paper workflow
 
-These skills are adapted from [Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill) for one job: **buying NIFTY 50 index options (CE / PE)** and **paper trading** them. Market data comes from the **Dhan v2 Data APIs**, not Yahoo.
+These skills are built for one job: **buying NIFTY 50 index options (CE / PE)** and **paper trading** them. Market data comes from the **Dhan v2 Data APIs**.
 
 **No real orders, ever.** The shared Dhan client (`lib/niftyopt.py`) only calls these market-data endpoints:
 

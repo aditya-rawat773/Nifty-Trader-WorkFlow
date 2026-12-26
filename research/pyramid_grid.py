@@ -9,7 +9,7 @@ RANKING RULE (fixed before the first run): among rules whose extra R over "no ad
 (May 2024 - Aug 2025, nothing fitted to it), the winner has the highest total net R in the later period
 (Sep 2025 - Oct 2026). Robustness view: the minimum of the early and later extra R."""
 import collections, datetime, math, os, sys
-R = os.path.expanduser("~/dayT/nifty-trader")
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(R, "lib"), os.path.join(R, "skills", "trader-liquidity"), os.path.join(R, "skills", "trader-analysis")]
 import niftyopt as N
 import liquidity as L
