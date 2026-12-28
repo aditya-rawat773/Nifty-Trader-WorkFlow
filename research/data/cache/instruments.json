@@ -1,0 +1,21 @@
+{
+  "lot": 65,
+  "futures": [
+    {
+      "security_id": 61471,
+      "expiry": "2026-11-23",
+      "symbol": "NIFTY-Nov2026-FUT"
+    },
+    {
+      "security_id": 58875,
+      "expiry": "2026-12-29",
+      "symbol": "NIFTY-Dec2026-FUT"
+    },
+    {
+      "security_id": 54749,
+      "expiry": "2027-01-25",
+      "symbol": "NIFTY-Jan2027-FUT"
+    }
+  ],
+  "checked": "2026-10-30"
+}
